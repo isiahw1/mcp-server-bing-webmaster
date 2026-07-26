@@ -398,25 +398,52 @@ async def get_keyword_data(
     return api._ensure_type_field(data, "Keyword")
 
 
-@mcp.tool(name="get_related_keywords", description="Get keywords related to a specific query.")
+@mcp.tool(
+    name="get_related_keywords",
+    description=(
+        "Get keywords related to a query for a date range (Bing-wide research, not site-specific). "
+        "Requires q, country, language, startDate, and endDate."
+    ),
+)
 async def get_related_keywords(
-    site_url: Annotated[str, "The URL of the site"],
-    query: Annotated[str, "The base keyword/query"],
+    query: Annotated[str, "The base keyword/query (sent as Bing API param 'q')"],
+    start_date: Annotated[
+        str, "Start date for the range (ISO 8601, e.g. '2024-01-01' or '2024-01-01T00:00:00')"
+    ],
+    end_date: Annotated[
+        str, "End date for the range (ISO 8601, e.g. '2024-12-31' or '2024-12-31T23:59:59')"
+    ],
+    country: Annotated[
+        str, "Lowercase ISO 3166 country code (e.g. 'us', 'gb', 'ua'). May be empty."
+    ] = "",
+    language: Annotated[
+        str, "Language code / IETF tag (e.g. 'en', 'uk', 'en-US'). May be empty."
+    ] = "",
 ) -> List[Dict[str, Any]]:
     """
-    Get keywords related to a specific query.
+    Get keywords related to a query for a selected period (Bing-wide, not site-specific).
 
     Args:
-        site_url: The URL of the site
-        query: The base keyword/query
+        query: The base keyword/query (mapped to Bing API param ``q``)
+        country: Lowercase ISO 3166 country code
+        language: Language code / IETF tag
+        start_date: Start of the date range (required by Bing)
+        end_date: End of the date range (required by Bing)
 
     Returns:
         List of related keywords
     """
     keywords = await api._make_request(
-        "GetRelatedKeywords", params={"siteUrl": site_url, "query": query}
+        "GetRelatedKeywords",
+        params={
+            "q": query,
+            "country": country,
+            "language": language,
+            "startDate": start_date,
+            "endDate": end_date,
+        },
     )
-    return api._ensure_type_field(keywords, "RelatedKeyword")
+    return api._ensure_type_field(keywords, "Keyword")
 
 
 # Link Analysis Tools
