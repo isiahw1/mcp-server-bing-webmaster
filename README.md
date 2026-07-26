@@ -303,7 +303,7 @@ After configuration, you should be able to:
 - `get_rank_and_traffic_stats` - Get overall ranking and traffic data
 - `get_query_page_stats` - Get detailed traffic statistics for a specific query
 - `get_query_page_detail_stats` - Get statistics for specific query-page combinations
-- `get_url_traffic_info` - Get traffic information for specific URLs
+- `get_url_traffic_info` - Get traffic information for a single page URL
 
 ### Crawling & Indexing
 - `get_crawl_stats` - View crawl statistics and bot activity
@@ -327,9 +327,9 @@ After configuration, you should be able to:
 - `get_feeds` - Get all RSS/Atom feeds for a site
 
 ### Keyword Analysis
-- `get_keyword_data` - Get detailed data for specific keywords
-- `get_related_keywords` - Find related search terms
-- `get_keyword_stats` - Get historical statistics for a specific keyword
+- `get_keyword_data` - Get keyword impressions for a date range (Bing-wide; `q`, `country`, `language`, `startDate`, `endDate`)
+- `get_related_keywords` - Find related search terms for a date range (Bing-wide; same params as above)
+- `get_keyword_stats` - Get historical statistics for a keyword (Bing-wide; `q`, `country`, `language`)
 
 ### Link Analysis
 - `get_link_counts` - Get inbound link statistics
