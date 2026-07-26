@@ -348,26 +348,54 @@ async def remove_sitemap(
 
 
 # Keyword Analysis Tools
+# Note: GetKeyword / GetRelatedKeywords / GetKeywordStats are Bing-wide keyword research
+# endpoints (not site-scoped). They take q/country/language — not siteUrl/query.
 @mcp.tool(
     name="get_keyword_data",
-    description="Get detailed data for a specific keyword/query.",
+    description=(
+        "Get keyword impressions for a date range (Bing-wide research, not site-specific). "
+        "Requires q, country, language, startDate, and endDate."
+    ),
 )
 async def get_keyword_data(
-    site_url: Annotated[str, "The URL of the site"],
-    query: Annotated[str, "The keyword/query to analyze"],
+    query: Annotated[str, "The keyword/query to analyze (sent as Bing API param 'q')"],
+    start_date: Annotated[
+        str, "Start date for the range (ISO 8601, e.g. '2024-01-01' or '2024-01-01T00:00:00')"
+    ],
+    end_date: Annotated[
+        str, "End date for the range (ISO 8601, e.g. '2024-12-31' or '2024-12-31T23:59:59')"
+    ],
+    country: Annotated[
+        str, "Lowercase ISO 3166 country code (e.g. 'us', 'gb', 'ua'). May be empty."
+    ] = "",
+    language: Annotated[
+        str, "Language code / IETF tag (e.g. 'en', 'uk', 'en-US'). May be empty."
+    ] = "",
 ) -> Dict[str, Any]:
     """
-    Get detailed data for a specific keyword/query.
+    Get keyword impressions for a selected period (Bing-wide, not site-specific).
 
     Args:
-        site_url: The URL of the site
-        query: The keyword/query to analyze
+        query: The keyword/query to analyze (mapped to Bing API param ``q``)
+        country: Lowercase ISO 3166 country code
+        language: Language code / IETF tag
+        start_date: Start of the date range (required by Bing)
+        end_date: End of the date range (required by Bing)
 
     Returns:
         Keyword performance data
     """
-    data = await api._make_request("GetKeyword", params={"siteUrl": site_url, "query": query})
-    return api._ensure_type_field(data, "KeywordData")
+    data = await api._make_request(
+        "GetKeyword",
+        params={
+            "q": query,
+            "country": country,
+            "language": language,
+            "startDate": start_date,
+            "endDate": end_date,
+        },
+    )
+    return api._ensure_type_field(data, "Keyword")
 
 
 @mcp.tool(name="get_related_keywords", description="Get keywords related to a specific query.")
