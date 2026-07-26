@@ -665,33 +665,39 @@ async def submit_content(
 # Keyword Analysis
 @mcp.tool(
     name="get_keyword_stats",
-    description="Get historical statistics for a specific keyword.",
+    description=(
+        "Get historical statistics for a keyword (Bing-wide research, not site-specific). "
+        "Requires q, country, and language — does not accept siteUrl."
+    ),
 )
 async def get_keyword_stats(
-    site_url: Annotated[str, "The URL of the site"],
-    query: Annotated[str, "The keyword/query to analyze"],
-    country: Annotated[str, "Country code (e.g., 'US', 'GB')"] = "",
-    language: Annotated[str, "Language code (e.g., 'en', 'fr')"] = "",
-) -> Dict[str, Any]:
+    query: Annotated[str, "The keyword/query to analyze (sent as Bing API param 'q')"],
+    country: Annotated[
+        str, "Lowercase ISO 3166 country code (e.g. 'us', 'gb', 'ua'). May be empty."
+    ] = "",
+    language: Annotated[
+        str, "Language code / IETF tag (e.g. 'en', 'uk', 'en-US'). May be empty."
+    ] = "",
+) -> List[Dict[str, Any]]:
     """
-    Get historical statistics for a specific keyword.
+    Get historical statistics for a specific keyword (Bing-wide, not site-specific).
 
     Args:
-        site_url: The URL of the site
-        query: The keyword/query to analyze
-        country: Country code (optional)
-        language: Language code (optional)
+        query: The keyword/query to analyze (mapped to Bing API param ``q``)
+        country: Lowercase ISO 3166 country code
+        language: Language code / IETF tag
 
     Returns:
         Historical keyword statistics
     """
-    req_params: Dict[str, Any] = {"siteUrl": site_url, "query": query}
-    if country:
-        req_params["country"] = country
-    if language:
-        req_params["language"] = language
-
-    stats = await api._make_request("GetKeywordStats", params=req_params)
+    stats = await api._make_request(
+        "GetKeywordStats",
+        params={
+            "q": query,
+            "country": country,
+            "language": language,
+        },
+    )
     return api._ensure_type_field(stats, "KeywordStats")
 
 
