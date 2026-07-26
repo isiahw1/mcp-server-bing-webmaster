@@ -914,23 +914,28 @@ async def get_content_submission_quota(
 # Traffic Information
 @mcp.tool(
     name="get_url_traffic_info",
-    description="Get traffic information for specific URLs.",
+    description=(
+        "Get index traffic details for a single page URL. "
+        "Bing API accepts one URL per GET request (siteUrl + url)."
+    ),
 )
 async def get_url_traffic_info(
-    site_url: Annotated[str, "The URL of the site"], urls: List[str]
-) -> List[Dict[str, Any]]:
+    site_url: Annotated[str, "The URL of the site"],
+    url: Annotated[str, "The single page URL to get traffic info for"],
+) -> Dict[str, Any]:
     """
-    Get traffic information for specific URLs.
+    Get index traffic details for a single page.
 
     Args:
         site_url: The URL of the site
-        urls: List of URLs to get traffic info for
+        url: The single page URL to get traffic info for
 
     Returns:
-        Traffic information for each URL
+        Traffic information for the URL (clicks, impressions, etc.)
     """
     traffic_info = await api._make_request(
-        "GetUrlTrafficInfo", "POST", {"siteUrl": site_url, "urls": urls}
+        "GetUrlTrafficInfo",
+        params={"siteUrl": site_url, "url": url},
     )
     return api._ensure_type_field(traffic_info, "UrlTrafficInfo")
 
