@@ -303,7 +303,7 @@ After configuration, you should be able to:
 - `get_rank_and_traffic_stats` - Get overall ranking and traffic data
 - `get_query_page_stats` - Get detailed traffic statistics for a specific query
 - `get_query_page_detail_stats` - Get statistics for specific query-page combinations
-- `get_url_traffic_info` - Get traffic information for specific URLs
+- `get_url_traffic_info` - Get traffic information for a single page URL
 
 ### Crawling & Indexing
 - `get_crawl_stats` - View crawl statistics and bot activity
@@ -327,12 +327,12 @@ After configuration, you should be able to:
 - `get_feeds` - Get all RSS/Atom feeds for a site
 
 ### Keyword Analysis
-- `get_keyword_data` - Get detailed data for specific keywords
-- `get_related_keywords` - Find related search terms
-- `get_keyword_stats` - Get historical statistics for a specific keyword
+- `get_keyword_data` - Get Bing-wide keyword impressions (`query`, `start_date`, `end_date`; optional `country`, `language`)
+- `get_related_keywords` - Find Bing-wide related terms (same parameters as `get_keyword_data`)
+- `get_keyword_stats` - Get Bing-wide historical statistics (`query`; optional `country`, `language`)
 
 ### Link Analysis
-- `get_link_counts` - Get inbound link statistics
+- `get_link_counts` - Get inbound link statistics (paged)
 - `get_url_links` - Get inbound links for specific site URL (requires link and page parameters)
 - `add_connected_page` - Add a page that has a link to your website
 
@@ -366,8 +366,8 @@ After configuration, you should be able to:
 - `submit_site_move` - Submit a site move/migration notification
 
 ### Children URL Management
-- `get_children_url_info` - Get information about child URLs under a parent URL
-- `get_children_url_traffic_info` - Get traffic information for child URLs
+- `get_children_url_info` - Get information about child URLs under a parent `url` (paged)
+- `get_children_url_traffic_info` - Get traffic information for child URLs under a parent `url` (paged)
 
 ## Usage Examples
 

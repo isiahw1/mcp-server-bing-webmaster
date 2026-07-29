@@ -28,7 +28,8 @@ classifiers = [
 ]
 
 dependencies = [
-    "mcp[cli]>=1.10.0",
+    # v2 renamed FastMCP to MCPServer and speaks protocol revision 2026-07-28.
+    "mcp[cli]>=2.0.0,<3.0.0",
     "httpx>=0.28.0",
     "python-dotenv>=1.0.0",
 ]

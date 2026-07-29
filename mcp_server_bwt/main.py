@@ -10,14 +10,14 @@ import os
 from typing import Annotated, Any, Dict, List, Optional
 
 import httpx
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 # Initialize MCP server with capabilities
-mcp = FastMCP(
+mcp = MCPServer(
     name="mcp-server-bing-webmaster",
     instructions="Direct access to Bing Webmaster Tools API with OData compatibility",
 )
@@ -348,62 +348,122 @@ async def remove_sitemap(
 
 
 # Keyword Analysis Tools
+# Note: GetKeyword / GetRelatedKeywords / GetKeywordStats are Bing-wide keyword research
+# endpoints (not site-scoped). MCP-facing snake_case arguments are mapped to Bing's
+# q/country/language/startDate/endDate query parameters.
 @mcp.tool(
     name="get_keyword_data",
-    description="Get detailed data for a specific keyword/query.",
+    description=(
+        "Get keyword impressions for a date range (Bing-wide research, not site-specific). "
+        "Requires query, start_date, and end_date; country and language are optional."
+    ),
 )
 async def get_keyword_data(
-    site_url: Annotated[str, "The URL of the site"],
-    query: Annotated[str, "The keyword/query to analyze"],
+    query: Annotated[str, "The keyword/query to analyze (sent as Bing API param 'q')"],
+    start_date: Annotated[
+        str, "Start date for the range (ISO 8601: YYYY-MM-DD or YYYY-MM-DDTHH:MM:SS)"
+    ],
+    end_date: Annotated[
+        str, "End date for the range (ISO 8601: YYYY-MM-DD or YYYY-MM-DDTHH:MM:SS)"
+    ],
+    country: Annotated[
+        str, "Lowercase ISO 3166 country code (e.g. 'us', 'gb', 'ua'). May be empty."
+    ] = "",
+    language: Annotated[
+        str, "Language code / IETF tag (e.g. 'en', 'uk', 'en-US'). May be empty."
+    ] = "",
 ) -> Dict[str, Any]:
     """
-    Get detailed data for a specific keyword/query.
+    Get keyword impressions for a selected period (Bing-wide, not site-specific).
 
     Args:
-        site_url: The URL of the site
-        query: The keyword/query to analyze
+        query: The keyword/query to analyze (mapped to Bing API param ``q``)
+        country: Lowercase ISO 3166 country code
+        language: Language code / IETF tag
+        start_date: Start of the date range (required by Bing)
+        end_date: End of the date range (required by Bing)
 
     Returns:
         Keyword performance data
     """
-    data = await api._make_request("GetKeyword", params={"siteUrl": site_url, "query": query})
-    return api._ensure_type_field(data, "KeywordData")
+    data = await api._make_request(
+        "GetKeyword",
+        params={
+            "q": query,
+            "country": country,
+            "language": language,
+            "startDate": start_date,
+            "endDate": end_date,
+        },
+    )
+    return api._ensure_type_field(data, "Keyword")
 
 
-@mcp.tool(name="get_related_keywords", description="Get keywords related to a specific query.")
+@mcp.tool(
+    name="get_related_keywords",
+    description=(
+        "Get keywords related to a query for a date range (Bing-wide research, not site-specific). "
+        "Requires query, start_date, and end_date; country and language are optional."
+    ),
+)
 async def get_related_keywords(
-    site_url: Annotated[str, "The URL of the site"],
-    query: Annotated[str, "The base keyword/query"],
+    query: Annotated[str, "The base keyword/query (sent as Bing API param 'q')"],
+    start_date: Annotated[
+        str, "Start date for the range (ISO 8601: YYYY-MM-DD or YYYY-MM-DDTHH:MM:SS)"
+    ],
+    end_date: Annotated[
+        str, "End date for the range (ISO 8601: YYYY-MM-DD or YYYY-MM-DDTHH:MM:SS)"
+    ],
+    country: Annotated[
+        str, "Lowercase ISO 3166 country code (e.g. 'us', 'gb', 'ua'). May be empty."
+    ] = "",
+    language: Annotated[
+        str, "Language code / IETF tag (e.g. 'en', 'uk', 'en-US'). May be empty."
+    ] = "",
 ) -> List[Dict[str, Any]]:
     """
-    Get keywords related to a specific query.
+    Get keywords related to a query for a selected period (Bing-wide, not site-specific).
 
     Args:
-        site_url: The URL of the site
-        query: The base keyword/query
+        query: The base keyword/query (mapped to Bing API param ``q``)
+        country: Lowercase ISO 3166 country code
+        language: Language code / IETF tag
+        start_date: Start of the date range (required by Bing)
+        end_date: End of the date range (required by Bing)
 
     Returns:
         List of related keywords
     """
     keywords = await api._make_request(
-        "GetRelatedKeywords", params={"siteUrl": site_url, "query": query}
+        "GetRelatedKeywords",
+        params={
+            "q": query,
+            "country": country,
+            "language": language,
+            "startDate": start_date,
+            "endDate": end_date,
+        },
     )
-    return api._ensure_type_field(keywords, "RelatedKeyword")
+    return api._ensure_type_field(keywords, "Keyword")
 
 
 # Link Analysis Tools
 @mcp.tool(name="get_link_counts", description="Get inbound link counts for a site.")
-async def get_link_counts(site_url: Annotated[str, "The URL of the site"]) -> Dict[str, Any]:
+async def get_link_counts(
+    site_url: Annotated[str, "The URL of the site"],
+    page: Annotated[int, "Page number of results (0-based)"] = 0,
+) -> Dict[str, Any]:
     """
     Get inbound link counts for a site.
 
     Args:
         site_url: The URL of the site
+        page: Page number of results (required by Bing; defaults to the first page)
 
     Returns:
         Link count statistics
     """
-    counts = await api._make_request("GetLinkCounts", params={"siteUrl": site_url})
+    counts = await api._make_request("GetLinkCounts", params={"siteUrl": site_url, "page": page})
     return api._ensure_type_field(counts, "LinkCounts")
 
 
@@ -610,33 +670,39 @@ async def submit_content(
 # Keyword Analysis
 @mcp.tool(
     name="get_keyword_stats",
-    description="Get historical statistics for a specific keyword.",
+    description=(
+        "Get historical statistics for a keyword (Bing-wide research, not site-specific). "
+        "Requires query; country and language are optional. Does not accept site_url."
+    ),
 )
 async def get_keyword_stats(
-    site_url: Annotated[str, "The URL of the site"],
-    query: Annotated[str, "The keyword/query to analyze"],
-    country: Annotated[str, "Country code (e.g., 'US', 'GB')"] = "",
-    language: Annotated[str, "Language code (e.g., 'en', 'fr')"] = "",
-) -> Dict[str, Any]:
+    query: Annotated[str, "The keyword/query to analyze (sent as Bing API param 'q')"],
+    country: Annotated[
+        str, "Lowercase ISO 3166 country code (e.g. 'us', 'gb', 'ua'). May be empty."
+    ] = "",
+    language: Annotated[
+        str, "Language code / IETF tag (e.g. 'en', 'uk', 'en-US'). May be empty."
+    ] = "",
+) -> List[Dict[str, Any]]:
     """
-    Get historical statistics for a specific keyword.
+    Get historical statistics for a specific keyword (Bing-wide, not site-specific).
 
     Args:
-        site_url: The URL of the site
-        query: The keyword/query to analyze
-        country: Country code (optional)
-        language: Language code (optional)
+        query: The keyword/query to analyze (mapped to Bing API param ``q``)
+        country: Lowercase ISO 3166 country code
+        language: Language code / IETF tag
 
     Returns:
         Historical keyword statistics
     """
-    req_params: Dict[str, Any] = {"siteUrl": site_url, "query": query}
-    if country:
-        req_params["country"] = country
-    if language:
-        req_params["language"] = language
-
-    stats = await api._make_request("GetKeywordStats", params=req_params)
+    stats = await api._make_request(
+        "GetKeywordStats",
+        params={
+            "q": query,
+            "country": country,
+            "language": language,
+        },
+    )
     return api._ensure_type_field(stats, "KeywordStats")
 
 
@@ -853,23 +919,28 @@ async def get_content_submission_quota(
 # Traffic Information
 @mcp.tool(
     name="get_url_traffic_info",
-    description="Get traffic information for specific URLs.",
+    description=(
+        "Get index traffic details for a single page URL. "
+        "Bing API accepts one URL per GET request (siteUrl + url)."
+    ),
 )
 async def get_url_traffic_info(
-    site_url: Annotated[str, "The URL of the site"], urls: List[str]
-) -> List[Dict[str, Any]]:
+    site_url: Annotated[str, "The URL of the site"],
+    url: Annotated[str, "The single page URL to get traffic info for"],
+) -> Dict[str, Any]:
     """
-    Get traffic information for specific URLs.
+    Get index traffic details for a single page.
 
     Args:
         site_url: The URL of the site
-        urls: List of URLs to get traffic info for
+        url: The single page URL to get traffic info for
 
     Returns:
-        Traffic information for each URL
+        Traffic information for the URL (clicks, impressions, etc.)
     """
     traffic_info = await api._make_request(
-        "GetUrlTrafficInfo", "POST", {"siteUrl": site_url, "urls": urls}
+        "GetUrlTrafficInfo",
+        params={"siteUrl": site_url, "url": url},
     )
     return api._ensure_type_field(traffic_info, "UrlTrafficInfo")
 
@@ -1199,22 +1270,40 @@ async def get_connected_pages(
 )
 async def get_children_url_info(
     site_url: Annotated[str, "The URL of the site"],
-    parent_url: Annotated[str, "The parent URL"],
+    url: Annotated[str, "The parent URL to list children for"],
+    page: Annotated[int, "Page number of results (0-based)"] = 0,
 ) -> List[Dict[str, Any]]:
     """
     Get information about child URLs under a parent URL.
 
+    Bing exposes this as a POST taking a ``filterProperties`` object; the
+    all-zero filter below means "no filtering".
+
     Args:
         site_url: The URL of the site
-        parent_url: The parent URL
+        url: The parent URL to list children for
+        page: Page number of results (0-based)
 
     Returns:
         List of child URL information
     """
     children = await api._make_request(
-        "GetChildrenUrlInfo", params={"siteUrl": site_url, "parentUrl": parent_url}
+        "GetChildrenUrlInfo",
+        "POST",
+        {
+            "siteUrl": site_url,
+            "url": url,
+            "page": page,
+            "filterProperties": {
+                "__type": "FilterProperties:#Microsoft.Bing.Webmaster.Api",
+                "CrawlDateFilter": 0,
+                "DiscoveredDateFilter": 0,
+                "DocFlagsFilters": 0,
+                "HttpCodeFilters": 0,
+            },
+        },
     )
-    return api._ensure_type_field(children, "ChildUrlInfo")
+    return api._ensure_type_field(children, "UrlInfo")
 
 
 @mcp.tool(
@@ -1223,26 +1312,25 @@ async def get_children_url_info(
 )
 async def get_children_url_traffic_info(
     site_url: Annotated[str, "The URL of the site"],
-    parent_url: Annotated[str, "The parent URL"],
-    limit: Annotated[int, "Maximum number of results"] = 100,
+    url: Annotated[str, "The parent URL / directory to list children for"],
+    page: Annotated[int, "Page number of results (0-based)"] = 0,
 ) -> List[Dict[str, Any]]:
     """
-    Get traffic information for child URLs.
+    Get index traffic details for child URLs of a directory.
 
     Args:
         site_url: The URL of the site
-        parent_url: The parent URL
-        limit: Maximum number of results (default: 100)
+        url: The parent URL / directory to list children for
+        page: Page number of results (0-based)
 
     Returns:
         Traffic information for child URLs
     """
     traffic = await api._make_request(
         "GetChildrenUrlTrafficInfo",
-        "POST",
-        {"siteUrl": site_url, "parentUrl": parent_url, "limit": limit},
+        params={"siteUrl": site_url, "url": url, "page": page},
     )
-    return api._ensure_type_field(traffic, "ChildUrlTrafficInfo")
+    return api._ensure_type_field(traffic, "UrlTrafficInfo")
 
 
 # Feed Management Enhancement
