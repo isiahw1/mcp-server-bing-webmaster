@@ -34,7 +34,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          uv pip install --system --python python${{ matrix.python-version }} -e . pytest pytest-asyncio
+          uv pip install --system --python python${{ matrix.python-version }} -e . --group dev
 
       - name: Run validation
         run: npm run validate

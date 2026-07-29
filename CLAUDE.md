@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 This is an MCP (Model Context Protocol) server that provides AI assistants with access to Bing Webmaster Tools API. It's a **hybrid npm/Python package** distributed via npm but implemented in Python, using a JavaScript wrapper (`run.js`) to spawn the Python process.
 
-**Key Architecture Pattern**: The server acts as a bridge between MCP clients (Claude, Cursor, etc.) and Bing's REST API, using FastMCP to expose 60 Bing Webmaster Tools functions as MCP tools.
+**Key Architecture Pattern**: The server acts as a bridge between MCP clients (Claude, Cursor, etc.) and Bing's REST API, using the MCP Python SDK's `MCPServer` (v2; formerly `FastMCP`) to expose 60 Bing Webmaster Tools functions as MCP tools.
 
 ## Development Commands
 
@@ -108,14 +108,24 @@ async def tool_name(param: Annotated[type, "description"]) -> ReturnType:
         return api._ensure_type_field(result, "TypeName")
 ```
 
-**Server Initialization** (`main.py:20-25, 1578-1585`):
+**Server Initialization** (`main.py:20-23`, `app()` near the end of the file):
 ```python
-mcp = FastMCP("mcp-server-bing-webmaster", version="1.0.0")
+from mcp.server.mcpserver import MCPServer
+
+mcp = MCPServer(
+    name="mcp-server-bing-webmaster",
+    instructions="Direct access to Bing Webmaster Tools API with OData compatibility",
+)
 api = BingWebmasterAPI(API_KEY)
 
 def app() -> None:
     mcp.run(transport="stdio")  # Uses stdio transport for MCP protocol
 ```
+
+**SDK version**: this server targets MCP Python SDK 2.x. `MCPServer` is the v2 name for
+what v1 called `FastMCP`; the `@mcp.tool(...)` decorator API is identical between them.
+On v2, `Tool.inputSchema` is spelled `Tool.input_schema` — relevant when asserting on
+tool schemas in tests.
 
 ### Tool Organization
 
@@ -191,7 +201,7 @@ When adding new Bing Webmaster Tools endpoints:
 - Build backend: hatchling
 - Version source: `mcp_server_bwt/version.py`
 - Entry point: `mcp-server-bing-webmaster = "mcp_server_bwt.main:app"`
-- Dependencies: mcp[cli], httpx, python-dotenv
+- Dependencies: mcp[cli]>=2.0.0,<3.0.0, httpx, python-dotenv
 
 **npm Build** (`package.json`):
 - Main entry: `run.js`
@@ -266,13 +276,13 @@ Add to `claude_desktop_config.json`:
 All API operations are async:
 - Use `async with api:` context manager for all API calls
 - HTTP client lifecycle managed by context manager
-- FastMCP handles async tool execution automatically
+- `MCPServer` handles async tool execution automatically
 - Don't forget `await` for all async operations
 
 ## Distribution Strategy
 
 **Why npm?**: Makes installation trivial for MCP clients: `npx @isiahw1/mcp-server-bing-webmaster`
-**Why Python?**: FastMCP framework, better async support, easier API integration
+**Why Python?**: First-party MCP Python SDK, better async support, easier API integration
 **How it works**: npm installs package, `run.js` spawns Python, Python runs MCP server
 
 ## Common Pitfalls
@@ -287,6 +297,7 @@ All API operations are async:
 ## Useful References
 
 - MCP Protocol: https://modelcontextprotocol.io/
-- FastMCP Framework: https://github.com/jlowin/fastmcp
+- MCP Python SDK: https://py.sdk.modelcontextprotocol.io/
+- v1 → v2 migration guide: https://py.sdk.modelcontextprotocol.io/migration/
 - Bing Webmaster API: https://www.bing.com/webmasters/help/webmaster-api-using-the-bing-webmaster-api-8a9fd7f6
 - Getting Started Guides: `docs/getting-started-*.md`

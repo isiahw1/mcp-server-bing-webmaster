@@ -110,7 +110,7 @@ async def test_get_url_traffic_info_uses_get_params_for_one_url(
 async def test_tool_schemas_use_mcp_facing_argument_names() -> None:
     tools = {tool.name: tool for tool in await server.mcp.list_tools()}
 
-    keyword_schema: dict[str, Any] = tools["get_keyword_data"].inputSchema
+    keyword_schema: dict[str, Any] = tools["get_keyword_data"].input_schema
     assert set(keyword_schema["properties"]) == {
         "query",
         "start_date",
@@ -120,10 +120,79 @@ async def test_tool_schemas_use_mcp_facing_argument_names() -> None:
     }
     assert set(keyword_schema["required"]) == {"query", "start_date", "end_date"}
 
-    stats_schema: dict[str, Any] = tools["get_keyword_stats"].inputSchema
+    stats_schema: dict[str, Any] = tools["get_keyword_stats"].input_schema
     assert set(stats_schema["properties"]) == {"query", "country", "language"}
-    assert stats_schema["required"] == ["query"]
+    assert set(stats_schema["required"]) == {"query"}
 
-    traffic_schema: dict[str, Any] = tools["get_url_traffic_info"].inputSchema
+    traffic_schema: dict[str, Any] = tools["get_url_traffic_info"].input_schema
     assert set(traffic_schema["properties"]) == {"site_url", "url"}
     assert set(traffic_schema["required"]) == {"site_url", "url"}
+
+    children_schema: dict[str, Any] = tools["get_children_url_traffic_info"].input_schema
+    assert set(children_schema["properties"]) == {"site_url", "url", "page"}
+    assert set(children_schema["required"]) == {"site_url", "url"}
+
+
+@pytest.mark.asyncio
+async def test_get_children_url_traffic_info_uses_get_with_url_and_page(
+    request_mock: AsyncMock,
+) -> None:
+    request_mock.return_value = [{"Url": "https://example.com/a", "Clicks": 1}]
+
+    result = await server.get_children_url_traffic_info(
+        site_url="https://example.com",
+        url="https://example.com/dir",
+        page=2,
+    )
+
+    request_mock.assert_awaited_once_with(
+        "GetChildrenUrlTrafficInfo",
+        params={
+            "siteUrl": "https://example.com",
+            "url": "https://example.com/dir",
+            "page": 2,
+        },
+    )
+    assert result[0]["__type"] == "UrlTrafficInfo:#Microsoft.Bing.Webmaster.Api"
+
+
+@pytest.mark.asyncio
+async def test_get_link_counts_sends_required_page_param(request_mock: AsyncMock) -> None:
+    request_mock.return_value = {"TotalLinks": 5}
+
+    await server.get_link_counts(site_url="https://example.com")
+
+    request_mock.assert_awaited_once_with(
+        "GetLinkCounts",
+        params={"siteUrl": "https://example.com", "page": 0},
+    )
+
+
+@pytest.mark.asyncio
+async def test_get_children_url_info_posts_url_page_and_filter_properties(
+    request_mock: AsyncMock,
+) -> None:
+    request_mock.return_value = [{"Url": "https://example.com/a"}]
+
+    result = await server.get_children_url_info(
+        site_url="https://example.com",
+        url="https://example.com/dir",
+    )
+
+    request_mock.assert_awaited_once_with(
+        "GetChildrenUrlInfo",
+        "POST",
+        {
+            "siteUrl": "https://example.com",
+            "url": "https://example.com/dir",
+            "page": 0,
+            "filterProperties": {
+                "__type": "FilterProperties:#Microsoft.Bing.Webmaster.Api",
+                "CrawlDateFilter": 0,
+                "DiscoveredDateFilter": 0,
+                "DocFlagsFilters": 0,
+                "HttpCodeFilters": 0,
+            },
+        },
+    )
+    assert result[0]["__type"] == "UrlInfo:#Microsoft.Bing.Webmaster.Api"

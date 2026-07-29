@@ -10,14 +10,14 @@ import os
 from typing import Annotated, Any, Dict, List, Optional
 
 import httpx
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 # Initialize MCP server with capabilities
-mcp = FastMCP(
+mcp = MCPServer(
     name="mcp-server-bing-webmaster",
     instructions="Direct access to Bing Webmaster Tools API with OData compatibility",
 )
@@ -449,17 +449,21 @@ async def get_related_keywords(
 
 # Link Analysis Tools
 @mcp.tool(name="get_link_counts", description="Get inbound link counts for a site.")
-async def get_link_counts(site_url: Annotated[str, "The URL of the site"]) -> Dict[str, Any]:
+async def get_link_counts(
+    site_url: Annotated[str, "The URL of the site"],
+    page: Annotated[int, "Page number of results (0-based)"] = 0,
+) -> Dict[str, Any]:
     """
     Get inbound link counts for a site.
 
     Args:
         site_url: The URL of the site
+        page: Page number of results (required by Bing; defaults to the first page)
 
     Returns:
         Link count statistics
     """
-    counts = await api._make_request("GetLinkCounts", params={"siteUrl": site_url})
+    counts = await api._make_request("GetLinkCounts", params={"siteUrl": site_url, "page": page})
     return api._ensure_type_field(counts, "LinkCounts")
 
 
@@ -1266,22 +1270,40 @@ async def get_connected_pages(
 )
 async def get_children_url_info(
     site_url: Annotated[str, "The URL of the site"],
-    parent_url: Annotated[str, "The parent URL"],
+    url: Annotated[str, "The parent URL to list children for"],
+    page: Annotated[int, "Page number of results (0-based)"] = 0,
 ) -> List[Dict[str, Any]]:
     """
     Get information about child URLs under a parent URL.
 
+    Bing exposes this as a POST taking a ``filterProperties`` object; the
+    all-zero filter below means "no filtering".
+
     Args:
         site_url: The URL of the site
-        parent_url: The parent URL
+        url: The parent URL to list children for
+        page: Page number of results (0-based)
 
     Returns:
         List of child URL information
     """
     children = await api._make_request(
-        "GetChildrenUrlInfo", params={"siteUrl": site_url, "parentUrl": parent_url}
+        "GetChildrenUrlInfo",
+        "POST",
+        {
+            "siteUrl": site_url,
+            "url": url,
+            "page": page,
+            "filterProperties": {
+                "__type": "FilterProperties:#Microsoft.Bing.Webmaster.Api",
+                "CrawlDateFilter": 0,
+                "DiscoveredDateFilter": 0,
+                "DocFlagsFilters": 0,
+                "HttpCodeFilters": 0,
+            },
+        },
     )
-    return api._ensure_type_field(children, "ChildUrlInfo")
+    return api._ensure_type_field(children, "UrlInfo")
 
 
 @mcp.tool(
@@ -1290,26 +1312,25 @@ async def get_children_url_info(
 )
 async def get_children_url_traffic_info(
     site_url: Annotated[str, "The URL of the site"],
-    parent_url: Annotated[str, "The parent URL"],
-    limit: Annotated[int, "Maximum number of results"] = 100,
+    url: Annotated[str, "The parent URL / directory to list children for"],
+    page: Annotated[int, "Page number of results (0-based)"] = 0,
 ) -> List[Dict[str, Any]]:
     """
-    Get traffic information for child URLs.
+    Get index traffic details for child URLs of a directory.
 
     Args:
         site_url: The URL of the site
-        parent_url: The parent URL
-        limit: Maximum number of results (default: 100)
+        url: The parent URL / directory to list children for
+        page: Page number of results (0-based)
 
     Returns:
         Traffic information for child URLs
     """
     traffic = await api._make_request(
         "GetChildrenUrlTrafficInfo",
-        "POST",
-        {"siteUrl": site_url, "parentUrl": parent_url, "limit": limit},
+        params={"siteUrl": site_url, "url": url, "page": page},
     )
-    return api._ensure_type_field(traffic, "ChildUrlTrafficInfo")
+    return api._ensure_type_field(traffic, "UrlTrafficInfo")
 
 
 # Feed Management Enhancement

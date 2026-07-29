@@ -32,7 +32,7 @@
     "mcp-server-bing-webmaster": "run.js"
   },
   "files": [
-    "mcp_server_bwt/*.py",
+    "mcp_server_bwt/**/*.py",
     "pyproject.toml",
     "README.md",
     "LICENSE",
