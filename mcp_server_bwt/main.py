@@ -349,21 +349,22 @@ async def remove_sitemap(
 
 # Keyword Analysis Tools
 # Note: GetKeyword / GetRelatedKeywords / GetKeywordStats are Bing-wide keyword research
-# endpoints (not site-scoped). They take q/country/language — not siteUrl/query.
+# endpoints (not site-scoped). MCP-facing snake_case arguments are mapped to Bing's
+# q/country/language/startDate/endDate query parameters.
 @mcp.tool(
     name="get_keyword_data",
     description=(
         "Get keyword impressions for a date range (Bing-wide research, not site-specific). "
-        "Requires q, country, language, startDate, and endDate."
+        "Requires query, start_date, and end_date; country and language are optional."
     ),
 )
 async def get_keyword_data(
     query: Annotated[str, "The keyword/query to analyze (sent as Bing API param 'q')"],
     start_date: Annotated[
-        str, "Start date for the range (ISO 8601, e.g. '2024-01-01' or '2024-01-01T00:00:00')"
+        str, "Start date for the range (ISO 8601: YYYY-MM-DD or YYYY-MM-DDTHH:MM:SS)"
     ],
     end_date: Annotated[
-        str, "End date for the range (ISO 8601, e.g. '2024-12-31' or '2024-12-31T23:59:59')"
+        str, "End date for the range (ISO 8601: YYYY-MM-DD or YYYY-MM-DDTHH:MM:SS)"
     ],
     country: Annotated[
         str, "Lowercase ISO 3166 country code (e.g. 'us', 'gb', 'ua'). May be empty."
@@ -402,16 +403,16 @@ async def get_keyword_data(
     name="get_related_keywords",
     description=(
         "Get keywords related to a query for a date range (Bing-wide research, not site-specific). "
-        "Requires q, country, language, startDate, and endDate."
+        "Requires query, start_date, and end_date; country and language are optional."
     ),
 )
 async def get_related_keywords(
     query: Annotated[str, "The base keyword/query (sent as Bing API param 'q')"],
     start_date: Annotated[
-        str, "Start date for the range (ISO 8601, e.g. '2024-01-01' or '2024-01-01T00:00:00')"
+        str, "Start date for the range (ISO 8601: YYYY-MM-DD or YYYY-MM-DDTHH:MM:SS)"
     ],
     end_date: Annotated[
-        str, "End date for the range (ISO 8601, e.g. '2024-12-31' or '2024-12-31T23:59:59')"
+        str, "End date for the range (ISO 8601: YYYY-MM-DD or YYYY-MM-DDTHH:MM:SS)"
     ],
     country: Annotated[
         str, "Lowercase ISO 3166 country code (e.g. 'us', 'gb', 'ua'). May be empty."
@@ -667,7 +668,7 @@ async def submit_content(
     name="get_keyword_stats",
     description=(
         "Get historical statistics for a keyword (Bing-wide research, not site-specific). "
-        "Requires q, country, and language — does not accept siteUrl."
+        "Requires query; country and language are optional. Does not accept site_url."
     ),
 )
 async def get_keyword_stats(

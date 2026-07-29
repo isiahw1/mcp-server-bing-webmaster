@@ -1,6 +1,6 @@
 {
   "name": "@isiahw1/mcp-server-bing-webmaster",
-  "version": "1.0.3",
+  "version": "2.0.0",
   "description": "MCP server for Bing Webmaster Tools integration",
   "keywords": [
     "mcp",
@@ -32,7 +32,7 @@
     "mcp-server-bing-webmaster": "run.js"
   },
   "files": [
-    "mcp_server_bwt/",
+    "mcp_server_bwt/*.py",
     "pyproject.toml",
     "README.md",
     "LICENSE",
@@ -44,7 +44,7 @@
   ],
   "scripts": {
     "build": "node scripts/build.js",
-    "test": "echo \"Tests require Python environment\" && exit 0",
+    "test": "python -m pytest tests",
     "prepublishOnly": "npm run validate",
     "validate": "node scripts/validate.js",
     "postinstall": "node scripts/postinstall.js || true",

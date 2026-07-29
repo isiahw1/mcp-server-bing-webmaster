@@ -5,7 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.0.3] - 2026-07-26
+## [2.0.0] - 2026-07-29
+
+### Breaking
+- Keyword tools now use Bing-wide research parameters instead of accepting `site_url`
+- `get_keyword_data` and `get_related_keywords` require `query`, `start_date`, and `end_date`
+- `get_url_traffic_info` accepts one `url` and returns one object instead of accepting and returning lists
 
 ### Fixed
 - `get_keyword_data` — map to Bing `GetKeyword` params (`q`, `country`, `language`, `startDate`, `endDate`) instead of incorrect `siteUrl`/`query` (fixes API 400 ErrorCode 2)
@@ -16,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - Keyword research tools are documented as Bing-wide (not site-scoped)
 - `get_url_traffic_info` accepts one page URL per call to match the Bing API contract
+- Pin the MCP Python SDK below 1.29 while this server uses the legacy `FastMCP` import path
 
 ## [1.0.2] - 2026-02-09
 

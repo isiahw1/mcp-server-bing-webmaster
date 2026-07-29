@@ -147,6 +147,8 @@ VALIDATION_REPORT.md
 tests_archive/
 *.test.js
 *.spec.js
+!tests/
+!tests/test_*.py
 
 # Data files
 *.json

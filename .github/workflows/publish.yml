@@ -39,9 +39,12 @@ jobs:
       - name: Run validation
         run: npm run validate
 
-      - name: Test Python import
+      - name: Run tests
+        run: python -m pytest tests
+
+      - name: Test server import
         run: |
-          python -c "from mcp_server_bwt import version; print('Version:', version.__version__)"
+          python -c "from mcp_server_bwt.main import mcp; print('Server:', mcp.name)"
 
   publish:
     needs: test

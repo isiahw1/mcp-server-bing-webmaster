@@ -327,9 +327,9 @@ After configuration, you should be able to:
 - `get_feeds` - Get all RSS/Atom feeds for a site
 
 ### Keyword Analysis
-- `get_keyword_data` - Get keyword impressions for a date range (Bing-wide; `q`, `country`, `language`, `startDate`, `endDate`)
-- `get_related_keywords` - Find related search terms for a date range (Bing-wide; same params as above)
-- `get_keyword_stats` - Get historical statistics for a keyword (Bing-wide; `q`, `country`, `language`)
+- `get_keyword_data` - Get Bing-wide keyword impressions (`query`, `start_date`, `end_date`; optional `country`, `language`)
+- `get_related_keywords` - Find Bing-wide related terms (same parameters as `get_keyword_data`)
+- `get_keyword_stats` - Get Bing-wide historical statistics (`query`; optional `country`, `language`)
 
 ### Link Analysis
 - `get_link_counts` - Get inbound link statistics

@@ -11,9 +11,10 @@ format:
 	uv run ruff format mcp_server_bwt/
 
 test:
-	uv run pytest mcp_server_bwt \
+	mkdir -p reports
+	uv run pytest tests mcp_server_bwt \
 		--doctest-modules \
-		--junitxml=reports/test-results-$(shell cat .python-version).xml
+		--junitxml=reports/test-results.xml
 
 build: clean
 	uv run build

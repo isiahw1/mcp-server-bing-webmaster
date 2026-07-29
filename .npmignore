@@ -87,3 +87,8 @@ logs/
 !run.js
 !.env.example
 !scripts/
+
+# Re-exclude generated files inside explicitly included source directories
+**/__pycache__/
+**/__pycache__/**
+**/*.py[cod]
