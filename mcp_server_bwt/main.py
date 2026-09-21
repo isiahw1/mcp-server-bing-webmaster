@@ -7,10 +7,16 @@ enabling site management and analytics through AI assistants.
 
 import logging
 import os
+import re
+from datetime import datetime, timedelta, timezone
 from typing import Annotated, Any, Dict, List, Optional
 
 import httpx
-from mcp.server.fastmcp import FastMCP
+
+try:  # mcp < 2.0
+    from mcp.server.fastmcp import FastMCP
+except ImportError:  # mcp >= 2.0 renamed FastMCP to MCPServer
+    from mcp.server.mcpserver import MCPServer as FastMCP
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
@@ -25,6 +31,12 @@ mcp = FastMCP(
 # API configuration
 API_BASE_URL = "https://ssl.bing.com/webmaster/api.svc/json"
 API_KEY = os.getenv("BING_WEBMASTER_API_KEY", "")
+
+# .NET date serialization, e.g. "/Date(1786830532000)/" or "/Date(1786830532000-0700)/"
+DOTNET_DATE_RE = re.compile(r"/Date\((?P<millis>-?\d+)(?P<offset>[+-]\d{4})?\)/")
+# DateTime.MinValue (0001-01-01) is the API's "never" sentinel; any timestamp at or
+# below this is that sentinel, whatever timezone offset it is rendered in.
+DOTNET_MIN_VALUE_MILLIS = -62135000000000
 
 
 class BingWebmasterAPI:
@@ -78,12 +90,41 @@ class BingWebmasterAPI:
 
             # Handle OData response format
             if "d" in data:
-                return data["d"]
-            return data
+                data = data["d"]
+            return self._normalize_dates(data)
 
         except httpx.TimeoutException:
             logger.error("Request timeout for %s", endpoint)
             raise
+
+    def _normalize_dates(self, data: Any) -> Any:
+        """Convert .NET ``/Date(...)/`` strings to ISO 8601.
+
+        The Bing API serializes timestamps as ``/Date(1786830532000)/`` or
+        ``/Date(1786830532000-0700)/``. Consumers of this server are language
+        models, which read ISO 8601 reliably and .NET epoch strings not at all.
+        ``DateTime.MinValue`` is the API's "never" sentinel and becomes ``None``
+        rather than a year-1 date that would be reported as fact.
+        """
+        if isinstance(data, dict):
+            return {k: self._normalize_dates(v) for k, v in data.items()}
+        if isinstance(data, list):
+            return [self._normalize_dates(v) for v in data]
+        if isinstance(data, str):
+            match = DOTNET_DATE_RE.fullmatch(data)
+            if match:
+                millis = int(match.group("millis"))
+                if millis <= DOTNET_MIN_VALUE_MILLIS:
+                    return None
+                offset = match.group("offset")
+                tz = timezone.utc
+                if offset:
+                    sign = 1 if offset[0] == "+" else -1
+                    tz = timezone(
+                        sign * timedelta(hours=int(offset[1:3]), minutes=int(offset[3:5]))
+                    )
+                return datetime.fromtimestamp(millis / 1000, tz).isoformat()
+        return data
 
     def _ensure_type_field(self, data: Any, type_name: str) -> Any:
         """Ensure __type field is present for MCP compatibility."""
@@ -201,7 +242,7 @@ async def get_page_stats(site_url: Annotated[str, "The URL of the site"]) -> Lis
 )
 async def get_rank_and_traffic_stats(
     site_url: Annotated[str, "The URL of the site"],
-) -> Dict[str, Any]:
+) -> List[Dict[str, Any]]:
     """
     Get overall ranking and traffic statistics.
 
@@ -209,7 +250,7 @@ async def get_rank_and_traffic_stats(
         site_url: The URL of the site
 
     Returns:
-        Overall site statistics
+        List of per-day site statistics (empty for a site with no traffic yet)
     """
     stats = await api._make_request("GetRankAndTrafficStats", params={"siteUrl": site_url})
     return api._ensure_type_field(stats, "RankAndTrafficStats")
@@ -348,46 +389,88 @@ async def remove_sitemap(
 
 
 # Keyword Analysis Tools
+
+def _keyword_window(start_date: str, end_date: str) -> Dict[str, str]:
+    """Date range for the market-wide keyword endpoints.
+
+    GetKeyword, GetKeywordStats and GetRelatedKeywords silently return zeroed
+    counters (`Impressions: 0`, `Query: null`) when the range is missing — a 200
+    that reads like "no data for this term" rather than "you forgot an argument".
+    Callers cannot tell a genuinely unsearched keyword from a malformed request,
+    so the range is always sent, defaulting to the trailing 90 days.
+    """
+    end = end_date or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    start = start_date or (
+        datetime.now(timezone.utc) - timedelta(days=90)
+    ).strftime("%Y-%m-%d")
+    return {"startDate": start, "endDate": end}
+
 @mcp.tool(
     name="get_keyword_data",
     description="Get detailed data for a specific keyword/query.",
 )
 async def get_keyword_data(
-    site_url: Annotated[str, "The URL of the site"],
     query: Annotated[str, "The keyword/query to analyze"],
+    country: Annotated[str, "Country code (e.g., 'US', 'GB')"] = "",
+    language: Annotated[str, "Language code (e.g., 'en-US', 'fr-FR')"] = "",
+    start_date: Annotated[str, "Start date YYYY-MM-DD (default: 90 days ago)"] = "",
+    end_date: Annotated[str, "End date YYYY-MM-DD (default: today)"] = "",
 ) -> Dict[str, Any]:
     """
     Get detailed data for a specific keyword/query.
 
+    This is a market-wide keyword tool, not a per-site one: the Bing endpoint
+    takes no siteUrl.
+
     Args:
-        site_url: The URL of the site
         query: The keyword/query to analyze
+        country: Country code (optional)
+        language: Language code (optional)
 
     Returns:
         Keyword performance data
     """
-    data = await api._make_request("GetKeyword", params={"siteUrl": site_url, "query": query})
+    req_params: Dict[str, Any] = {"q": query}
+    req_params.update(_keyword_window(start_date, end_date))
+    if country:
+        req_params["country"] = country
+    if language:
+        req_params["language"] = language
+
+    data = await api._make_request("GetKeyword", params=req_params)
     return api._ensure_type_field(data, "KeywordData")
 
 
 @mcp.tool(name="get_related_keywords", description="Get keywords related to a specific query.")
 async def get_related_keywords(
-    site_url: Annotated[str, "The URL of the site"],
     query: Annotated[str, "The base keyword/query"],
+    country: Annotated[str, "Country code (e.g., 'US', 'GB')"] = "",
+    language: Annotated[str, "Language code (e.g., 'en-US', 'fr-FR')"] = "",
+    start_date: Annotated[str, "Start date YYYY-MM-DD (default: 90 days ago)"] = "",
+    end_date: Annotated[str, "End date YYYY-MM-DD (default: today)"] = "",
 ) -> List[Dict[str, Any]]:
     """
     Get keywords related to a specific query.
 
+    This is a market-wide keyword tool, not a per-site one: the Bing endpoint
+    takes no siteUrl.
+
     Args:
-        site_url: The URL of the site
         query: The base keyword/query
+        country: Country code (optional)
+        language: Language code (optional)
 
     Returns:
         List of related keywords
     """
-    keywords = await api._make_request(
-        "GetRelatedKeywords", params={"siteUrl": site_url, "query": query}
-    )
+    req_params: Dict[str, Any] = {"q": query}
+    req_params.update(_keyword_window(start_date, end_date))
+    if country:
+        req_params["country"] = country
+    if language:
+        req_params["language"] = language
+
+    keywords = await api._make_request("GetRelatedKeywords", params=req_params)
     return api._ensure_type_field(keywords, "RelatedKeyword")
 
 
@@ -613,24 +696,28 @@ async def submit_content(
     description="Get historical statistics for a specific keyword.",
 )
 async def get_keyword_stats(
-    site_url: Annotated[str, "The URL of the site"],
     query: Annotated[str, "The keyword/query to analyze"],
     country: Annotated[str, "Country code (e.g., 'US', 'GB')"] = "",
-    language: Annotated[str, "Language code (e.g., 'en', 'fr')"] = "",
-) -> Dict[str, Any]:
+    language: Annotated[str, "Language code (e.g., 'en-US', 'fr-FR')"] = "",
+    start_date: Annotated[str, "Start date YYYY-MM-DD (default: 90 days ago)"] = "",
+    end_date: Annotated[str, "End date YYYY-MM-DD (default: today)"] = "",
+) -> List[Dict[str, Any]]:
     """
     Get historical statistics for a specific keyword.
 
+    This is a market-wide keyword tool, not a per-site one: the Bing endpoint
+    takes no siteUrl.
+
     Args:
-        site_url: The URL of the site
         query: The keyword/query to analyze
         country: Country code (optional)
         language: Language code (optional)
 
     Returns:
-        Historical keyword statistics
+        List of historical impression counts for the keyword
     """
-    req_params: Dict[str, Any] = {"siteUrl": site_url, "query": query}
+    req_params: Dict[str, Any] = {"q": query}
+    req_params.update(_keyword_window(start_date, end_date))
     if country:
         req_params["country"] = country
     if language:
