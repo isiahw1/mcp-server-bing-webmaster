@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 This is an MCP (Model Context Protocol) server that provides AI assistants with access to Bing Webmaster Tools API. It's a **hybrid npm/Python package** distributed via npm but implemented in Python, using a JavaScript wrapper (`run.js`) to spawn the Python process.
 
-**Key Architecture Pattern**: The server acts as a bridge between MCP clients (Claude, Cursor, etc.) and Bing's REST API, using FastMCP to expose 60 Bing Webmaster Tools functions as MCP tools.
+**Key Architecture Pattern**: The server acts as a bridge between MCP clients (Claude, Cursor, etc.) and Bing's REST API, using `MCPServer` from the `mcp` 2.x SDK to expose 60 Bing Webmaster Tools functions as MCP tools.
 
 ## Development Commands
 
@@ -110,7 +110,7 @@ async def tool_name(param: Annotated[type, "description"]) -> ReturnType:
 
 **Server Initialization** (`main.py:20-25, 1578-1585`):
 ```python
-mcp = FastMCP("mcp-server-bing-webmaster", version="1.0.0")
+mcp = MCPServer(name="mcp-server-bing-webmaster", version=__version__)
 api = BingWebmasterAPI(API_KEY)
 
 def app() -> None:
@@ -191,7 +191,7 @@ When adding new Bing Webmaster Tools endpoints:
 - Build backend: hatchling
 - Version source: `mcp_server_bwt/version.py`
 - Entry point: `mcp-server-bing-webmaster = "mcp_server_bwt.main:app"`
-- Dependencies: mcp[cli] (below 2), httpx, python-dotenv; `run.js` reads this list from `pyproject.toml`
+- Dependencies: mcp[cli] (2.x), httpx, python-dotenv; `run.js` reads this list from `pyproject.toml`
 
 **npm Build** (`package.json`):
 - Main entry: `run.js`
@@ -266,13 +266,15 @@ Add to `claude_desktop_config.json`:
 All API operations are async:
 - Use `async with api:` context manager for all API calls
 - HTTP client lifecycle managed by context manager
-- FastMCP handles async tool execution automatically
+- The SDK handles async tool execution and both protocol eras (`initialize` and 2026-07-28)
+- Raise `ToolError` (or `BingAPIError`) for failures the caller should see; the SDK hides the
+  text of any other exception
 - Don't forget `await` for all async operations
 
 ## Distribution Strategy
 
 **Why npm?**: Makes installation trivial for MCP clients: `npx @isiahw1/mcp-server-bing-webmaster`
-**Why Python?**: FastMCP framework, better async support, easier API integration
+**Why Python?**: official MCP Python SDK, better async support, easier API integration
 **How it works**: npm installs package, `run.js` spawns Python, Python runs MCP server
 
 ## Common Pitfalls
@@ -287,6 +289,6 @@ All API operations are async:
 ## Useful References
 
 - MCP Protocol: https://modelcontextprotocol.io/
-- FastMCP Framework: https://github.com/jlowin/fastmcp
+- MCP Python SDK: https://py.sdk.modelcontextprotocol.io/
 - Bing Webmaster API: https://www.bing.com/webmasters/help/webmaster-api-using-the-bing-webmaster-api-8a9fd7f6
 - Getting Started Guides: `docs/getting-started-*.md`

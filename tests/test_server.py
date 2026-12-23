@@ -10,6 +10,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import httpx
 import pytest
+from mcp import Client
 
 from mcp_server_bwt import main as server
 
@@ -463,6 +464,8 @@ async def test_api_key_stays_out_of_errors_and_logs(
     with pytest.raises(Exception) as raised:
         await server.mcp.call_tool("get_sites", {})
 
+    # The SDK hides unexpected exceptions; ours must still say what went wrong.
+    assert "GetUserSites" in str(raised.value)
     assert KEY not in str(raised.value)
     assert KEY not in caplog.text
 
@@ -476,6 +479,19 @@ async def test_api_key_is_not_logged_on_success(
     stub(monkeypatch, answer)
     await server.mcp.call_tool("get_sites", {})
     assert KEY not in caplog.text
+
+
+@pytest.mark.parametrize("mode", ["legacy", "auto"])
+async def test_both_protocol_eras(mode: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    stub(monkeypatch, FAILURES["status"])
+    async with Client(server.mcp, mode=mode) as client:
+        assert client.server_info.version == server.__version__
+        assert (client.protocol_version == "2026-07-28") == (mode == "auto")
+        assert (await client.list_tools()).tools
+        result = await client.call_tool("get_sites", {})
+    assert result.is_error
+    assert "API error 400 from GetUserSites" in result.content[0].text
+    assert KEY not in result.content[0].text
 
 
 @pytest.mark.skipif(not shutil.which("node") or sys.version_info < (3, 11), reason="needs tomllib")
