@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-23
+
 ### Changed
 - Runs on the `mcp` 2.x Python SDK (`mcp>=2,<3`; 1.x is no longer supported), which adds the
   [2026-07-28 protocol](https://modelcontextprotocol.io/specification/2026-07-28) and keeps the
