@@ -32,7 +32,7 @@
     "mcp-server-bing-webmaster": "run.js"
   },
   "files": [
-    "mcp_server_bwt/",
+    "mcp_server_bwt/**/*.py",
     "pyproject.toml",
     "README.md",
     "LICENSE",
@@ -44,10 +44,9 @@
   ],
   "scripts": {
     "build": "node scripts/build.js",
-    "test": "echo \"Tests require Python environment\" && exit 0",
+    "test": "uv run --group dev pytest tests",
     "prepublishOnly": "npm run validate",
     "validate": "node scripts/validate.js",
-    "postinstall": "node scripts/postinstall.js || true",
     "check-publish": "npm pack --dry-run",
     "view-package": "npm pack && tar -tf *.tgz && rm *.tgz",
     "sync-version": "node scripts/sync-version.js",

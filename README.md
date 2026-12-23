@@ -63,7 +63,9 @@ Add to your configuration (Settings → Developer → Edit Config):
 
 ### Prerequisites
 - Node.js 16+ (for npm/npx)
-- Python 3.10+ ([python.org](https://python.org/downloads/))
+- [uv](https://docs.astral.sh/uv/) (recommended; it supplies Python if needed), or Python 3.10+
+
+The first start downloads the Python dependencies, so it takes longer than later ones.
 - Bing Webmaster API key ([Get your API key](https://www.bing.com/webmasters))
 
 ### Quick Start
@@ -303,7 +305,7 @@ After configuration, you should be able to:
 - `get_rank_and_traffic_stats` - Get overall ranking and traffic data
 - `get_query_page_stats` - Get detailed traffic statistics for a specific query
 - `get_query_page_detail_stats` - Get statistics for specific query-page combinations
-- `get_url_traffic_info` - Get traffic information for specific URLs
+- `get_url_traffic_info` - Get traffic information for one URL
 
 ### Crawling & Indexing
 - `get_crawl_stats` - View crawl statistics and bot activity
@@ -327,9 +329,11 @@ After configuration, you should be able to:
 - `get_feeds` - Get all RSS/Atom feeds for a site
 
 ### Keyword Analysis
-- `get_keyword_data` - Get detailed data for specific keywords
+Keyword tools report on all of Bing, not one site, so they take no `site_url`. Dates default to the last 90 days.
+
+- `get_keyword_data` - Get impressions for a keyword
 - `get_related_keywords` - Find related search terms
-- `get_keyword_stats` - Get historical statistics for a specific keyword
+- `get_keyword_stats` - Get historical statistics for a keyword
 
 ### Link Analysis
 - `get_link_counts` - Get inbound link statistics
@@ -362,7 +366,7 @@ After configuration, you should be able to:
 - `remove_page_preview_block` - Remove a page preview block
 
 ### Site Migration
-- `get_site_moves` - Get history of site moves/migrations
+- `get_site_moves` - Get history of site moves/migrations (Bing currently answers this with HTTP 404)
 - `submit_site_move` - Submit a site move/migration notification
 
 ### Children URL Management

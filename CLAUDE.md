@@ -32,11 +32,11 @@ make format
 
 ### Testing
 ```bash
-# Run all tests with pytest (requires BING_WEBMASTER_API_KEY)
+# Run all tests (stubbed API, no key needed)
 make test
 
 # Run tests directly with uv
-uv run pytest mcp_server_bwt --doctest-modules
+uv run --group dev pytest tests
 ```
 
 ### Running the Server
@@ -80,7 +80,7 @@ npm run sync-version
 
 **1. npm Distribution (`run.js`)**:
 - Cross-platform JavaScript wrapper that spawns Python process
-- Checks for virtual environment Python first, falls back to system Python
+- Uses a local `.venv`, else `uv run`, else a cached virtualenv built with system Python
 - Handles process lifecycle and signal forwarding
 - This is what users execute: `npx @isiahw1/mcp-server-bing-webmaster`
 
@@ -191,7 +191,7 @@ When adding new Bing Webmaster Tools endpoints:
 - Build backend: hatchling
 - Version source: `mcp_server_bwt/version.py`
 - Entry point: `mcp-server-bing-webmaster = "mcp_server_bwt.main:app"`
-- Dependencies: mcp[cli], httpx, python-dotenv
+- Dependencies: mcp[cli] (below 2), httpx, python-dotenv; `run.js` reads this list from `pyproject.toml`
 
 **npm Build** (`package.json`):
 - Main entry: `run.js`

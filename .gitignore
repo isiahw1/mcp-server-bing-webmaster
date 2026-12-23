@@ -142,6 +142,7 @@ Thumbs.db
 
 # Test files
 test_*.py
+!tests/test_*.py
 validate_*.py
 VALIDATION_REPORT.md
 tests_archive/

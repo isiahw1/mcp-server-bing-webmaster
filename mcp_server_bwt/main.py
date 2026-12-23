@@ -5,9 +5,14 @@ An MCP server that provides integration with Bing Webmaster Tools,
 enabling site management and analytics through AI assistants.
 """
 
+import base64
 import logging
 import os
+import re
+import time
+from datetime import datetime, timedelta, timezone
 from typing import Annotated, Any, Dict, List, Optional
+from urllib.parse import quote
 
 import httpx
 from mcp.server.fastmcp import FastMCP
@@ -15,6 +20,11 @@ from mcp.server.fastmcp import FastMCP
 # Configure logging
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
+
+# Bing takes the API key as a query parameter, and httpx logs every request URL at
+# INFO. MCP clients save this server's stderr to disk, so keep those loggers quiet.
+for _noisy_logger in ("httpx", "httpcore"):
+    logging.getLogger(_noisy_logger).setLevel(logging.WARNING)
 
 # Initialize MCP server with capabilities
 mcp = FastMCP(
@@ -25,6 +35,10 @@ mcp = FastMCP(
 # API configuration
 API_BASE_URL = "https://ssl.bing.com/webmaster/api.svc/json"
 API_KEY = os.getenv("BING_WEBMASTER_API_KEY", "")
+
+
+class BingAPIError(Exception):
+    """A failed Bing API call. The message never contains the API key."""
 
 
 class BingWebmasterAPI:
@@ -62,28 +76,40 @@ class BingWebmasterAPI:
         all_params: Dict[str, Any] = dict(params) if params else {}
         all_params["apikey"] = self.api_key
 
+        # httpx exceptions carry the request URL, so none of them may escape.
         try:
-            if method == "GET":
-                response = await client.get(url, headers=headers, params=all_params)
-            else:
-                response = await client.request(
-                    method, url, headers=headers, json=json_data, params=all_params
-                )
-
-            if response.status_code != 200:
-                logger.error("API error %d for %s", response.status_code, endpoint)
-                raise Exception(f"API error {response.status_code}: {response.text}")
-
-            data = response.json()
-
-            # Handle OData response format
-            if "d" in data:
-                return data["d"]
-            return data
-
+            response = await client.request(
+                method, url, headers=headers, json=json_data, params=all_params
+            )
         except httpx.TimeoutException:
             logger.error("Request timeout for %s", endpoint)
-            raise
+            raise BingAPIError(f"Request to {endpoint} timed out") from None
+        except (httpx.HTTPError, httpx.InvalidURL) as exc:
+            reason = f"{type(exc).__name__}: {self._redact(str(exc))}"
+            logger.error("Request failed for %s: %s", endpoint, reason)
+            raise BingAPIError(f"Request to {endpoint} failed: {reason}") from None
+
+        if response.status_code != 200:
+            logger.error("API error %d for %s", response.status_code, endpoint)
+            body = self._redact(response.text)[:1000]
+            raise BingAPIError(f"API error {response.status_code} from {endpoint}: {body}")
+
+        try:
+            data = response.json()
+        except ValueError:
+            raise BingAPIError(f"Invalid JSON in the response from {endpoint}") from None
+
+        # Handle OData response format
+        if isinstance(data, dict) and "d" in data:
+            return data["d"]
+        return data
+
+    def _redact(self, text: str) -> str:
+        """Remove the API key from text that may be shown or logged."""
+        if self.api_key:
+            for secret in (self.api_key, quote(self.api_key, safe="")):
+                text = text.replace(secret, "***")
+        return re.sub(r"(?i)apikey=[^&\s\"'<>]+", "apikey=***", text)
 
     def _ensure_type_field(self, data: Any, type_name: str) -> Any:
         """Ensure __type field is present for MCP compatibility."""
@@ -98,6 +124,51 @@ class BingWebmasterAPI:
 
 # Create global API instance
 api = BingWebmasterAPI(API_KEY)
+
+
+# Request-object helpers. Bing's IWebmasterApi takes data contracts for several
+# operations; WCF wants "__type" first and enums as integers.
+BLOCK_ENTITY_TYPES = {"Page": 0, "Directory": 1}
+BLOCK_REQUEST_TYPES = {"CacheOnly": 0, "FullRemoval": 1}
+COUNTRY_SETTING_TYPES = {"Page": 0, "Directory": 1, "Domain": 2, "Subdomain": 3}
+SITE_MOVE_TYPES = {"Local": 0, "Global": 1}
+SITE_MOVE_SCOPES = {"Domain": 0, "Host": 1, "Directory": 2}
+
+
+def _contract(type_name: str, fields: Dict[str, Any]) -> Dict[str, Any]:
+    rest = {key: value for key, value in fields.items() if key != "__type"}
+    return {"__type": f"{type_name}:#Microsoft.Bing.Webmaster.Api", **rest}
+
+
+def _enum(value: str, choices: Dict[str, int], label: str) -> int:
+    for name, number in choices.items():
+        if name.lower() == value.lower():
+            return number
+    raise ValueError(f"{label} must be one of: {', '.join(choices)}")
+
+
+def _dotnet_now() -> str:
+    return f"/Date({int(time.time() * 1000)})/"
+
+
+def _date_window(start_date: str, end_date: str) -> Dict[str, str]:
+    """Date range for the keyword endpoints, defaulting to the last 90 days."""
+    now = datetime.now(timezone.utc)
+    return {
+        "startDate": start_date or (now - timedelta(days=90)).strftime("%Y-%m-%d"),
+        "endDate": end_date or now.strftime("%Y-%m-%d"),
+    }
+
+
+async def _find_entries(
+    endpoint: str, params: Dict[str, Any], field: str, value: str
+) -> List[Dict[str, Any]]:
+    """Return the existing entries whose field matches, to pass back to a remove call."""
+    entries = await api._make_request(endpoint, params=params) or []
+    matches = [e for e in entries if str(e.get(field, "")).lower() == value.lower()]
+    if not matches:
+        raise ValueError(f"Nothing to remove: {endpoint} has no entry matching {value}")
+    return matches
 
 
 # Site Management Tools
@@ -201,7 +272,7 @@ async def get_page_stats(site_url: Annotated[str, "The URL of the site"]) -> Lis
 )
 async def get_rank_and_traffic_stats(
     site_url: Annotated[str, "The URL of the site"],
-) -> Dict[str, Any]:
+) -> List[Dict[str, Any]]:
     """
     Get overall ranking and traffic statistics.
 
@@ -350,60 +421,60 @@ async def remove_sitemap(
 # Keyword Analysis Tools
 @mcp.tool(
     name="get_keyword_data",
-    description="Get detailed data for a specific keyword/query.",
+    description="Get impressions for a keyword across all of Bing (not specific to a site).",
 )
 async def get_keyword_data(
-    site_url: Annotated[str, "The URL of the site"],
     query: Annotated[str, "The keyword/query to analyze"],
-) -> Dict[str, Any]:
-    """
-    Get detailed data for a specific keyword/query.
-
-    Args:
-        site_url: The URL of the site
-        query: The keyword/query to analyze
-
-    Returns:
-        Keyword performance data
-    """
-    data = await api._make_request("GetKeyword", params={"siteUrl": site_url, "query": query})
-    return api._ensure_type_field(data, "KeywordData")
-
-
-@mcp.tool(name="get_related_keywords", description="Get keywords related to a specific query.")
-async def get_related_keywords(
-    site_url: Annotated[str, "The URL of the site"],
-    query: Annotated[str, "The base keyword/query"],
-) -> List[Dict[str, Any]]:
-    """
-    Get keywords related to a specific query.
-
-    Args:
-        site_url: The URL of the site
-        query: The base keyword/query
-
-    Returns:
-        List of related keywords
-    """
-    keywords = await api._make_request(
-        "GetRelatedKeywords", params={"siteUrl": site_url, "query": query}
+    country: Annotated[str, "Two-letter country code, e.g. 'us'. Empty for all"] = "",
+    language: Annotated[str, "Language tag, e.g. 'en-US'. Empty for all"] = "",
+    start_date: Annotated[str, "Start date YYYY-MM-DD (default: 90 days ago)"] = "",
+    end_date: Annotated[str, "End date YYYY-MM-DD (default: today)"] = "",
+) -> Optional[Dict[str, Any]]:
+    """Get keyword impressions for a date range."""
+    data = await api._make_request(
+        "GetKeyword",
+        params={
+            "q": query,
+            "country": country,
+            "language": language,
+            **_date_window(start_date, end_date),
+        },
     )
-    return api._ensure_type_field(keywords, "RelatedKeyword")
+    return api._ensure_type_field(data, "Keyword")
+
+
+@mcp.tool(
+    name="get_related_keywords",
+    description="Get keywords related to a query across all of Bing (not specific to a site).",
+)
+async def get_related_keywords(
+    query: Annotated[str, "The base keyword/query"],
+    country: Annotated[str, "Two-letter country code, e.g. 'us'. Empty for all"] = "",
+    language: Annotated[str, "Language tag, e.g. 'en-US'. Empty for all"] = "",
+    start_date: Annotated[str, "Start date YYYY-MM-DD (default: 90 days ago)"] = "",
+    end_date: Annotated[str, "End date YYYY-MM-DD (default: today)"] = "",
+) -> List[Dict[str, Any]]:
+    """Get related keywords for a date range."""
+    keywords = await api._make_request(
+        "GetRelatedKeywords",
+        params={
+            "q": query,
+            "country": country,
+            "language": language,
+            **_date_window(start_date, end_date),
+        },
+    )
+    return api._ensure_type_field(keywords, "Keyword")
 
 
 # Link Analysis Tools
 @mcp.tool(name="get_link_counts", description="Get inbound link counts for a site.")
-async def get_link_counts(site_url: Annotated[str, "The URL of the site"]) -> Dict[str, Any]:
-    """
-    Get inbound link counts for a site.
-
-    Args:
-        site_url: The URL of the site
-
-    Returns:
-        Link count statistics
-    """
-    counts = await api._make_request("GetLinkCounts", params={"siteUrl": site_url})
+async def get_link_counts(
+    site_url: Annotated[str, "The URL of the site"],
+    page: Annotated[int, "Page number of results, starting at 0"] = 0,
+) -> Dict[str, Any]:
+    """Get inbound link counts for a site."""
+    counts = await api._make_request("GetLinkCounts", params={"siteUrl": site_url, "page": page})
     return api._ensure_type_field(counts, "LinkCounts")
 
 
@@ -412,7 +483,7 @@ async def get_url_links(
     site_url: Annotated[str, "The URL of the site"],
     link: Annotated[str, "Specific link to retrieve details for"],
     page: Annotated[int, "Page number of results"] = 0,
-) -> Dict[str, Any]:
+) -> Optional[Dict[str, Any]]:
     """
     Get inbound links for specific site URL.
 
@@ -446,47 +517,42 @@ async def get_blocked_urls(site_url: Annotated[str, "The URL of the site"]) -> L
     return api._ensure_type_field(urls, "BlockedUrl")
 
 
-@mcp.tool(name="add_blocked_url", description="Block a URL or directory from being crawled.")
+@mcp.tool(name="add_blocked_url", description="Block a URL or directory from Bing search results.")
 async def add_blocked_url(
     site_url: Annotated[str, "The URL of the site"],
     url: Annotated[str, "The URL or directory to block"],
-    block_type: Annotated[str, "Type of block (Page or Directory)"] = "Directory",
+    request_type: Annotated[
+        str, "CacheOnly (remove cached copy) or FullRemoval (remove from results)"
+    ],
+    block_type: Annotated[str, "Page or Directory"] = "Page",
 ) -> Dict[str, str]:
-    """
-    Block a URL or directory from being crawled.
-
-    Args:
-        site_url: The URL of the site
-        url: The URL or directory to block
-        block_type: Type of block ("Page" or "Directory")
-
-    Returns:
-        Success message
-    """
-    await api._make_request(
-        "AddBlockedUrl",
-        "POST",
-        {"siteUrl": site_url, "blockedUrl": url, "blockType": block_type},
+    """Block a page or directory."""
+    blocked = _contract(
+        "BlockedUrl",
+        {
+            "Date": _dotnet_now(),
+            "DaysToExpire": 0,
+            "EntityType": _enum(block_type, BLOCK_ENTITY_TYPES, "block_type"),
+            "RequestType": _enum(request_type, BLOCK_REQUEST_TYPES, "request_type"),
+            "Url": url,
+        },
     )
+    await api._make_request("AddBlockedUrl", "POST", {"siteUrl": site_url, "blockedUrl": blocked})
     return {"message": f"URL {url} blocked successfully"}
 
 
 @mcp.tool(name="remove_blocked_url", description="Remove a URL from the blocked list.")
 async def remove_blocked_url(
     site_url: Annotated[str, "The URL of the site"],
-    url: Annotated[str, "The blocked URL to remove"],
+    url: Annotated[str, "The blocked URL to remove, as get_blocked_urls lists it"],
 ) -> Dict[str, str]:
-    """
-    Remove a URL from the blocked list.
-
-    Args:
-        site_url: The URL of the site
-        url: The blocked URL to remove
-
-    Returns:
-        Success message
-    """
-    await api._make_request("RemoveBlockedUrl", "POST", {"siteUrl": site_url, "blockedUrl": url})
+    """Unblock a URL."""
+    for entry in await _find_entries("GetBlockedUrls", {"siteUrl": site_url}, "Url", url):
+        await api._make_request(
+            "RemoveBlockedUrl",
+            "POST",
+            {"siteUrl": site_url, "blockedUrl": _contract("BlockedUrl", entry)},
+        )
     return {"message": f"URL {url} unblocked successfully"}
 
 
@@ -523,7 +589,7 @@ async def get_query_page_detail_stats(
     site_url: Annotated[str, "The URL of the site"],
     query: Annotated[str, "The search query"],
     page: Annotated[str, "The specific page URL"],
-) -> Dict[str, Any]:
+) -> List[Dict[str, Any]]:
     """
     Get detailed statistics for a specific query and page combination.
 
@@ -550,7 +616,7 @@ async def get_query_page_detail_stats(
 async def get_url_info(
     site_url: Annotated[str, "The URL of the site"],
     url: Annotated[str, "The specific URL to check"],
-) -> Dict[str, Any]:
+) -> Optional[Dict[str, Any]]:
     """
     Get detailed index information for a specific URL.
 
@@ -574,34 +640,24 @@ async def submit_content(
     site_url: Annotated[str, "The URL of the site"],
     url: Annotated[str, "The URL of the content"],
     content: Annotated[str, "The HTML content to submit"],
-    content_type: Annotated[str, "MIME type of the content"] = "text/html",
-    content_length: Annotated[int, "Length of the content in bytes"] = -1,
+    content_type: Annotated[str, "MIME type of the content"] = "text/html; charset=utf-8",
+    structured_data: Annotated[str, "Structured data for the page, if any"] = "",
+    dynamic_serving: Annotated[
+        int, "0 none, 1 desktop, 2 mobile, 3 AMP, 4 tablet, 5 non-visual browser"
+    ] = 0,
 ) -> Dict[str, str]:
-    """
-    Submit page content directly to Bing without crawling.
-
-    Args:
-        site_url: The URL of the site
-        url: The URL of the content
-        content: The HTML content to submit
-        content_type: MIME type of the content (default: text/html)
-        content_length: Length of the content in bytes (default: auto-calculated)
-
-    Returns:
-        Success message
-    """
-    if content_length == -1:
-        content_length = len(content.encode("utf-8"))
-
+    """Submit a page as the base64-encoded HTTP response that Bing expects."""
+    body = content.encode("utf-8")
+    head = f"HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {len(body)}\r\n\r\n"
     await api._make_request(
         "SubmitContent",
         "POST",
         {
             "siteUrl": site_url,
             "url": url,
-            "content": content,
-            "contentType": content_type,
-            "contentLength": content_length,
+            "httpMessage": base64.b64encode(head.encode("utf-8") + body).decode("ascii"),
+            "structuredData": base64.b64encode(structured_data.encode("utf-8")).decode("ascii"),
+            "dynamicServing": dynamic_serving,
         },
     )
     return {"message": f"Content for {url} submitted successfully"}
@@ -610,33 +666,17 @@ async def submit_content(
 # Keyword Analysis
 @mcp.tool(
     name="get_keyword_stats",
-    description="Get historical statistics for a specific keyword.",
+    description="Get historical statistics for a keyword across all of Bing (not specific to a site).",
 )
 async def get_keyword_stats(
-    site_url: Annotated[str, "The URL of the site"],
     query: Annotated[str, "The keyword/query to analyze"],
-    country: Annotated[str, "Country code (e.g., 'US', 'GB')"] = "",
-    language: Annotated[str, "Language code (e.g., 'en', 'fr')"] = "",
-) -> Dict[str, Any]:
-    """
-    Get historical statistics for a specific keyword.
-
-    Args:
-        site_url: The URL of the site
-        query: The keyword/query to analyze
-        country: Country code (optional)
-        language: Language code (optional)
-
-    Returns:
-        Historical keyword statistics
-    """
-    req_params: Dict[str, Any] = {"siteUrl": site_url, "query": query}
-    if country:
-        req_params["country"] = country
-    if language:
-        req_params["language"] = language
-
-    stats = await api._make_request("GetKeywordStats", params=req_params)
+    country: Annotated[str, "Two-letter country code, e.g. 'us'. Empty for all"] = "",
+    language: Annotated[str, "Language tag, e.g. 'en-US'. Empty for all"] = "",
+) -> List[Dict[str, Any]]:
+    """Get historical keyword statistics."""
+    stats = await api._make_request(
+        "GetKeywordStats", params={"q": query, "country": country, "language": language}
+    )
     return api._ensure_type_field(stats, "KeywordStats")
 
 
@@ -646,20 +686,9 @@ async def add_connected_page(
     site_url: Annotated[str, "The URL of your site"],
     connected_url: Annotated[str, "The URL of the page linking to your site"],
 ) -> Dict[str, str]:
-    """
-    Add a page that has a link to your website.
-
-    Args:
-        site_url: The URL of your site
-        connected_url: The URL of the page linking to your site
-
-    Returns:
-        Success message
-    """
+    """Add a page that links to your website."""
     await api._make_request(
-        "AddConnectedPage",
-        "POST",
-        {"siteUrl": site_url, "connectedPageUrl": connected_url},
+        "AddConnectedPage", "POST", {"siteUrl": site_url, "masterUrl": connected_url}
     )
     return {"message": f"Connected page {connected_url} added successfully"}
 
@@ -682,39 +711,25 @@ async def get_deep_link_blocks(
     return api._ensure_type_field(blocks, "DeepLinkBlock")
 
 
-@mcp.tool(
-    name="add_deep_link_block",
-    description="Block deep links for specific URL patterns.",
-)
+@mcp.tool(name="add_deep_link_block", description="Block a deep link from a search result.")
 async def add_deep_link_block(
     site_url: Annotated[str, "The URL of the site"],
-    url_pattern: Annotated[str, "URL pattern to block"],
-    block_type: Annotated[str, "Type of block"],
-    reason: Annotated[str, "Reason for blocking"],
+    market: Annotated[str, "Market code, e.g. 'en-US'"],
+    search_url: Annotated[str, "The search result URL that shows the deep link"],
+    deep_link_url: Annotated[str, "The deep link to block"],
 ) -> Dict[str, str]:
-    """
-    Block deep links for specific URL patterns.
-
-    Args:
-        site_url: The URL of the site
-        url_pattern: URL pattern to block
-        block_type: Type of block
-        reason: Reason for blocking
-
-    Returns:
-        Success message
-    """
+    """Block a deep link."""
     await api._make_request(
         "AddDeepLinkBlock",
         "POST",
         {
             "siteUrl": site_url,
-            "urlPattern": url_pattern,
-            "blockType": block_type,
-            "reason": reason,
+            "market": market,
+            "searchUrl": search_url,
+            "deepLinkUrl": deep_link_url,
         },
     )
-    return {"message": f"Deep link block for {url_pattern} added successfully"}
+    return {"message": f"Deep link block for {deep_link_url} added successfully"}
 
 
 # URL Query Parameters
@@ -743,35 +758,27 @@ async def add_query_parameter(
     site_url: Annotated[str, "The URL of the site"],
     parameter: Annotated[str, "The query parameter to normalize"],
 ) -> Dict[str, str]:
-    """
-    Add URL normalization parameter.
-
-    Args:
-        site_url: The URL of the site
-        parameter: The query parameter to normalize
-
-    Returns:
-        Success message
-    """
+    """Add a URL normalization parameter."""
     await api._make_request(
-        "AddQueryParameter", "POST", {"siteUrl": site_url, "parameter": parameter}
+        "AddQueryParameter", "POST", {"siteUrl": site_url, "queryParameter": parameter}
     )
     return {"message": f"Query parameter {parameter} added successfully"}
 
 
 # Site Roles Management
 @mcp.tool(name="get_site_roles", description="Get list of users with access to the site.")
-async def get_site_roles(site_url: Annotated[str, "The URL of the site"]) -> List[Dict[str, Any]]:
-    """
-    Get list of users with access to the site.
-
-    Args:
-        site_url: The URL of the site
-
-    Returns:
-        List of users and their roles
-    """
-    roles = await api._make_request("GetSiteRoles", params={"siteUrl": site_url})
+async def get_site_roles(
+    site_url: Annotated[str, "The URL of the site"],
+    include_all_subdomains: Annotated[bool, "Also list roles on subdomains"] = False,
+) -> List[Dict[str, Any]]:
+    """Get the users with access to the site."""
+    roles = await api._make_request(
+        "GetSiteRoles",
+        params={
+            "siteUrl": site_url,
+            "includeAllSubdomains": str(include_all_subdomains).lower(),
+        },
+    )
     return api._ensure_type_field(roles, "SiteRoles")
 
 
@@ -779,35 +786,22 @@ async def get_site_roles(site_url: Annotated[str, "The URL of the site"]) -> Lis
 async def add_site_roles(
     site_url: Annotated[str, "The URL of the site"],
     user_email: Annotated[str, "Email of the user to grant access"],
-    auth_token: Annotated[str, "Authentication token"],
-    role_type: Annotated[str, "Type of role to grant"],
-    is_explicit: Annotated[bool, "Whether the role is explicit"] = True,
-    should_notify: Annotated[bool, "Whether to notify the user"] = True,
+    authentication_code: Annotated[str, "The user's authentication code from Bing Webmaster Tools"],
+    delegated_url: Annotated[str, "URL to delegate (default: the whole site)"] = "",
+    is_administrator: Annotated[bool, "Grant administrator access"] = False,
+    is_read_only: Annotated[bool, "Grant read-only access"] = True,
 ) -> Dict[str, str]:
-    """
-    Delegate site access to another user.
-
-    Args:
-        site_url: The URL of the site
-        user_email: Email of the user to grant access
-        auth_token: Authentication token
-        role_type: Type of role to grant
-        is_explicit: Whether the role is explicit
-        should_notify: Whether to notify the user
-
-    Returns:
-        Success message
-    """
+    """Delegate site access."""
     await api._make_request(
         "AddSiteRoles",
         "POST",
         {
             "siteUrl": site_url,
+            "delegatedUrl": delegated_url or site_url,
             "userEmail": user_email,
-            "authToken": auth_token,
-            "roleType": role_type,
-            "isExplicit": is_explicit,
-            "shouldNotify": should_notify,
+            "authenticationCode": authentication_code,
+            "isAdministrator": is_administrator,
+            "isReadOnly": is_read_only,
         },
     )
     return {"message": f"Access granted to {user_email} successfully"}
@@ -853,23 +847,15 @@ async def get_content_submission_quota(
 # Traffic Information
 @mcp.tool(
     name="get_url_traffic_info",
-    description="Get traffic information for specific URLs.",
+    description="Get traffic information for one URL.",
 )
 async def get_url_traffic_info(
-    site_url: Annotated[str, "The URL of the site"], urls: List[str]
-) -> List[Dict[str, Any]]:
-    """
-    Get traffic information for specific URLs.
-
-    Args:
-        site_url: The URL of the site
-        urls: List of URLs to get traffic info for
-
-    Returns:
-        Traffic information for each URL
-    """
+    site_url: Annotated[str, "The URL of the site"],
+    url: Annotated[str, "The page URL"],
+) -> Optional[Dict[str, Any]]:
+    """Get traffic information for one URL."""
     traffic_info = await api._make_request(
-        "GetUrlTrafficInfo", "POST", {"siteUrl": site_url, "urls": urls}
+        "GetUrlTrafficInfo", params={"siteUrl": site_url, "url": url}
     )
     return api._ensure_type_field(traffic_info, "UrlTrafficInfo")
 
@@ -893,20 +879,30 @@ async def get_crawl_settings(site_url: Annotated[str, "The URL of the site"]) ->
 @mcp.tool(name="update_crawl_settings", description="Update crawl settings for a site.")
 async def update_crawl_settings(
     site_url: Annotated[str, "The URL of the site"],
-    crawl_rate: Annotated[str, "Crawl rate setting"] = "Normal",
+    crawl_rate: Annotated[Optional[int], "One rate, 1 (slow) to 10 (fast), for every hour"] = None,
+    hourly_crawl_rates: Annotated[
+        Optional[List[int]], "24 rates, one per hour; use instead of crawl_rate"
+    ] = None,
+    crawl_boost_enabled: Annotated[Optional[bool], "Turn crawl boost on or off"] = None,
 ) -> Dict[str, str]:
-    """
-    Update crawl settings for a site.
+    """Change the site's crawl settings, keeping the ones not given."""
+    if crawl_rate is not None and hourly_crawl_rates is not None:
+        raise ValueError("Give crawl_rate or hourly_crawl_rates, not both")
+    rates = [crawl_rate] * 24 if crawl_rate is not None else hourly_crawl_rates
+    if rates is not None and (len(rates) != 24 or not all(1 <= r <= 10 for r in rates)):
+        raise ValueError("Crawl rates must be 24 values from 1 to 10")
+    if rates is None and crawl_boost_enabled is None:
+        raise ValueError("Nothing to change")
 
-    Args:
-        site_url: The URL of the site
-        crawl_rate: Crawl rate setting (Slow, Normal, Fast)
+    current = await api._make_request("GetCrawlSettings", params={"siteUrl": site_url})
+    settings = _contract("CrawlSettings", current or {})
+    if rates is not None:
+        settings["CrawlRate"] = rates
+    if crawl_boost_enabled is not None:
+        settings["CrawlBoostEnabled"] = crawl_boost_enabled
 
-    Returns:
-        Success message
-    """
     await api._make_request(
-        "SaveCrawlSettings", "POST", {"siteUrl": site_url, "crawlRate": crawl_rate}
+        "SaveCrawlSettings", "POST", {"siteUrl": site_url, "crawlSettings": settings}
     )
     return {"message": "Crawl settings updated successfully"}
 
@@ -938,27 +934,22 @@ async def get_country_region_settings(
 )
 async def add_country_region_settings(
     site_url: Annotated[str, "The URL of the site"],
-    country_code: Annotated[str, "ISO country code"],
-    region_code: Annotated[str, "Region code"] = "",
+    country_code: Annotated[str, "Two-letter ISO country code"],
+    url: Annotated[str, "URL the setting applies to (default: the site)"] = "",
+    settings_type: Annotated[str, "Page, Directory, Domain or Subdomain"] = "Domain",
 ) -> Dict[str, str]:
-    """
-    Add country/region targeting settings.
-
-    Args:
-        site_url: The URL of the site
-        country_code: ISO country code (e.g., 'US', 'GB')
-        region_code: Region code (optional)
-
-    Returns:
-        Success message
-    """
-    await api._make_request(
-        "AddCountryRegionSettings",
-        "POST",
+    """Target a URL at a country."""
+    settings = _contract(
+        "CountryRegionSettings",
         {
-            "siteUrl": site_url,
-            "settings": {"countryCode": country_code, "regionCode": region_code},
+            "Date": _dotnet_now(),
+            "TwoLetterIsoCountryCode": country_code,
+            "Type": _enum(settings_type, COUNTRY_SETTING_TYPES, "settings_type"),
+            "Url": url or site_url,
         },
+    )
+    await api._make_request(
+        "AddCountryRegionSettings", "POST", {"siteUrl": site_url, "settings": settings}
     )
     return {"message": "Country/region settings added successfully"}
 
@@ -969,20 +960,9 @@ async def remove_query_parameter(
     site_url: Annotated[str, "The URL of the site"],
     parameter: Annotated[str, "The query parameter to remove"],
 ) -> Dict[str, str]:
-    """
-    Remove a URL normalization parameter.
-
-    Args:
-        site_url: The URL of the site
-        parameter: The query parameter to remove
-
-    Returns:
-        Success message
-    """
+    """Remove a URL normalization parameter."""
     await api._make_request(
-        "RemoveQueryParameter",
-        "POST",
-        {"siteUrl": site_url, "parameter": parameter},
+        "RemoveQueryParameter", "POST", {"siteUrl": site_url, "queryParameter": parameter}
     )
     return {"message": f"Query parameter {parameter} removed successfully"}
 
@@ -990,24 +970,22 @@ async def remove_query_parameter(
 @mcp.tool(name="remove_deep_link_block", description="Remove a deep link block.")
 async def remove_deep_link_block(
     site_url: Annotated[str, "The URL of the site"],
-    url_pattern: Annotated[str, "URL pattern to unblock"],
+    market: Annotated[str, "Market code of the block, e.g. 'en-US'"],
+    search_url: Annotated[str, "The search result URL of the block"],
+    deep_link_url: Annotated[str, "The blocked deep link"],
 ) -> Dict[str, str]:
-    """
-    Remove a deep link block.
-
-    Args:
-        site_url: The URL of the site
-        url_pattern: URL pattern to unblock
-
-    Returns:
-        Success message
-    """
+    """Remove a deep link block."""
     await api._make_request(
         "RemoveDeepLinkBlock",
         "POST",
-        {"siteUrl": site_url, "urlPattern": url_pattern},
+        {
+            "siteUrl": site_url,
+            "market": market,
+            "searchUrl": search_url,
+            "deepLinkUrl": deep_link_url,
+        },
     )
-    return {"message": f"Deep link block for {url_pattern} removed successfully"}
+    return {"message": f"Deep link block for {deep_link_url} removed successfully"}
 
 
 # Page Preview Block Management
@@ -1017,24 +995,14 @@ async def remove_deep_link_block(
 )
 async def add_page_preview_block(
     site_url: Annotated[str, "The URL of the site"],
-    block_url: Annotated[str, "URL or pattern to block"],
-    block_type: Annotated[str, "Type of block"] = "Page",
+    block_url: Annotated[str, "URL to block"],
+    reason: Annotated[int, "Bing BlockReason number; Microsoft does not document the values"] = 0,
 ) -> Dict[str, str]:
-    """
-    Add a page preview block to prevent rich snippets.
-
-    Args:
-        site_url: The URL of the site
-        block_url: URL or pattern to block
-        block_type: Type of block (default: Page)
-
-    Returns:
-        Success message
-    """
+    """Block the page preview for a URL."""
     await api._make_request(
         "AddPagePreviewBlock",
         "POST",
-        {"siteUrl": site_url, "blockUrl": block_url, "blockType": block_type},
+        {"siteUrl": site_url, "url": block_url, "reason": reason},
     )
     return {"message": f"Page preview block for {block_url} added successfully"}
 
@@ -1062,22 +1030,11 @@ async def get_active_page_preview_blocks(
 @mcp.tool(name="remove_page_preview_block", description="Remove a page preview block.")
 async def remove_page_preview_block(
     site_url: Annotated[str, "The URL of the site"],
-    block_url: Annotated[str, "URL pattern to unblock"],
+    block_url: Annotated[str, "URL to unblock"],
 ) -> Dict[str, str]:
-    """
-    Remove a page preview block.
-
-    Args:
-        site_url: The URL of the site
-        block_url: URL pattern to unblock
-
-    Returns:
-        Success message
-    """
+    """Remove a page preview block."""
     await api._make_request(
-        "RemovePagePreviewBlock",
-        "POST",
-        {"siteUrl": site_url, "blockUrl": block_url},
+        "RemovePagePreviewBlock", "POST", {"siteUrl": site_url, "url": block_url}
     )
     return {"message": f"Page preview block for {block_url} removed successfully"}
 
@@ -1092,21 +1049,11 @@ async def enable_disable_query_parameter(
     parameter: Annotated[str, "The query parameter"],
     enabled: Annotated[bool, "Whether to enable or disable"],
 ) -> Dict[str, str]:
-    """
-    Enable or disable a URL query parameter.
-
-    Args:
-        site_url: The URL of the site
-        parameter: The query parameter
-        enabled: Whether to enable (True) or disable (False)
-
-    Returns:
-        Success message
-    """
+    """Enable or disable a URL query parameter."""
     await api._make_request(
         "EnableDisableQueryParameter",
         "POST",
-        {"siteUrl": site_url, "parameter": parameter, "enabled": enabled},
+        {"siteUrl": site_url, "queryParameter": parameter, "isEnabled": enabled},
     )
     status = "enabled" if enabled else "disabled"
     return {"message": f"Query parameter {parameter} {status} successfully"}
@@ -1154,17 +1101,8 @@ async def get_fetched_urls(site_url: Annotated[str, "The URL of the site"]) -> L
 async def get_fetched_url_details(
     site_url: Annotated[str, "The URL of the site"],
     url: Annotated[str, "The fetched URL to get details for"],
-) -> Dict[str, Any]:
-    """
-    Get detailed information about a fetched URL.
-
-    Args:
-        site_url: The URL of the site
-        url: The fetched URL to get details for
-
-    Returns:
-        Detailed information about the fetched URL
-    """
+) -> Any:
+    """Get details of a fetched URL (Bing documents one object but can return a list)."""
     details = await api._make_request(
         "GetFetchedUrlDetails", params={"siteUrl": site_url, "url": url}
     )
@@ -1200,21 +1138,25 @@ async def get_connected_pages(
 async def get_children_url_info(
     site_url: Annotated[str, "The URL of the site"],
     parent_url: Annotated[str, "The parent URL"],
+    page: Annotated[int, "Page number of results, starting at 0"] = 0,
 ) -> List[Dict[str, Any]]:
-    """
-    Get information about child URLs under a parent URL.
-
-    Args:
-        site_url: The URL of the site
-        parent_url: The parent URL
-
-    Returns:
-        List of child URL information
-    """
-    children = await api._make_request(
-        "GetChildrenUrlInfo", params={"siteUrl": site_url, "parentUrl": parent_url}
+    """Get index information for child URLs."""
+    # Bing requires the filter object; all zeros means no filtering.
+    filters = _contract(
+        "FilterProperties",
+        {
+            "CrawlDateFilter": 0,
+            "DiscoveredDateFilter": 0,
+            "DocFlagsFilters": 0,
+            "HttpCodeFilters": 0,
+        },
     )
-    return api._ensure_type_field(children, "ChildUrlInfo")
+    children = await api._make_request(
+        "GetChildrenUrlInfo",
+        "POST",
+        {"siteUrl": site_url, "url": parent_url, "page": page, "filterProperties": filters},
+    )
+    return api._ensure_type_field(children, "UrlInfo")
 
 
 @mcp.tool(
@@ -1224,25 +1166,14 @@ async def get_children_url_info(
 async def get_children_url_traffic_info(
     site_url: Annotated[str, "The URL of the site"],
     parent_url: Annotated[str, "The parent URL"],
-    limit: Annotated[int, "Maximum number of results"] = 100,
+    page: Annotated[int, "Page number of results, starting at 0"] = 0,
 ) -> List[Dict[str, Any]]:
-    """
-    Get traffic information for child URLs.
-
-    Args:
-        site_url: The URL of the site
-        parent_url: The parent URL
-        limit: Maximum number of results (default: 100)
-
-    Returns:
-        Traffic information for child URLs
-    """
+    """Get traffic information for child URLs."""
     traffic = await api._make_request(
         "GetChildrenUrlTrafficInfo",
-        "POST",
-        {"siteUrl": site_url, "parentUrl": parent_url, "limit": limit},
+        params={"siteUrl": site_url, "url": parent_url, "page": page},
     )
-    return api._ensure_type_field(traffic, "ChildUrlTrafficInfo")
+    return api._ensure_type_field(traffic, "UrlTrafficInfo")
 
 
 # Feed Management Enhancement
@@ -1253,7 +1184,7 @@ async def get_children_url_traffic_info(
 async def get_feed_details(
     site_url: Annotated[str, "The URL of the site"],
     feed_url: Annotated[str, "The URL of the feed"],
-) -> Dict[str, Any]:
+) -> List[Dict[str, Any]]:
     """
     Get detailed information about a specific feed.
 
@@ -1316,24 +1247,12 @@ async def get_page_query_stats(
 async def get_query_traffic_stats(
     site_url: Annotated[str, "The URL of the site"],
     query: Annotated[str, "The search query"],
-    period: Annotated[str, "Time period (e.g., '7d', '30d')"] = "30d",
-) -> Dict[str, Any]:
-    """
-    Get traffic statistics for queries over time.
-
-    Args:
-        site_url: The URL of the site
-        query: The search query
-        period: Time period (default: 30d)
-
-    Returns:
-        Traffic statistics for the query
-    """
+) -> List[Dict[str, Any]]:
+    """Get traffic statistics for a query over time."""
     stats = await api._make_request(
-        "GetQueryTrafficStats",
-        params={"siteUrl": site_url, "query": query, "period": period},
+        "GetQueryTrafficStats", params={"siteUrl": site_url, "query": query}
     )
-    return api._ensure_type_field(stats, "QueryTrafficStats")
+    return api._ensure_type_field(stats, "RankAndTrafficStats")
 
 
 # Site Move Management
@@ -1356,27 +1275,22 @@ async def get_site_moves(site_url: Annotated[str, "The URL of the site"]) -> Lis
 async def submit_site_move(
     old_site_url: Annotated[str, "The old site URL"],
     new_site_url: Annotated[str, "The new site URL"],
-    move_type: Annotated[str, "Type of move (e.g., 'Domain', 'Subdomain')"] = "Domain",
+    move_type: Annotated[str, "Local (within the site) or Global (to another site)"] = "Global",
+    move_scope: Annotated[str, "Domain, Host or Directory"] = "Domain",
 ) -> Dict[str, str]:
-    """
-    Submit a site move/migration notification.
-
-    Args:
-        old_site_url: The old site URL
-        new_site_url: The new site URL
-        move_type: Type of move (default: Domain)
-
-    Returns:
-        Success message
-    """
-    await api._make_request(
-        "SubmitSiteMove",
-        "POST",
+    """Tell Bing that a site or directory has moved."""
+    settings = _contract(
+        "SiteMoveSettings",
         {
-            "oldSiteUrl": old_site_url,
-            "newSiteUrl": new_site_url,
-            "moveType": move_type,
+            "Date": _dotnet_now(),
+            "MoveScope": _enum(move_scope, SITE_MOVE_SCOPES, "move_scope"),
+            "MoveType": _enum(move_type, SITE_MOVE_TYPES, "move_type"),
+            "SourceUrl": old_site_url,
+            "TargetUrl": new_site_url,
         },
+    )
+    await api._make_request(
+        "SubmitSiteMove", "POST", {"siteUrl": old_site_url, "settings": settings}
     )
     return {"message": f"Site move from {old_site_url} to {new_site_url} submitted"}
 
@@ -1387,19 +1301,14 @@ async def remove_site_role(
     site_url: Annotated[str, "The URL of the site"],
     user_email: Annotated[str, "Email of the user to remove"],
 ) -> Dict[str, str]:
-    """
-    Remove a user's access to a site.
-
-    Args:
-        site_url: The URL of the site
-        user_email: Email of the user to remove
-
-    Returns:
-        Success message
-    """
-    await api._make_request(
-        "RemoveSiteRole", "POST", {"siteUrl": site_url, "userEmail": user_email}
-    )
+    """Remove a user's access."""
+    params = {"siteUrl": site_url, "includeAllSubdomains": "false"}
+    for entry in await _find_entries("GetSiteRoles", params, "Email", user_email):
+        await api._make_request(
+            "RemoveSiteRole",
+            "POST",
+            {"siteUrl": site_url, "siteRole": _contract("SiteRoles", entry)},
+        )
     return {"message": f"Access removed for {user_email}"}
 
 
@@ -1410,23 +1319,26 @@ async def remove_site_role(
 )
 async def remove_country_region_settings(
     site_url: Annotated[str, "The URL of the site"],
-    country_code: Annotated[str, "ISO country code to remove"],
+    country_code: Annotated[str, "Two-letter ISO country code to remove"],
+    url: Annotated[str, "Only remove the setting for this URL (default: all)"] = "",
 ) -> Dict[str, str]:
-    """
-    Remove country/region targeting settings.
-
-    Args:
-        site_url: The URL of the site
-        country_code: ISO country code to remove
-
-    Returns:
-        Success message
-    """
-    await api._make_request(
-        "RemoveCountryRegionSettings",
-        "POST",
-        {"siteUrl": site_url, "countryCode": country_code},
+    """Remove country targeting."""
+    entries = await _find_entries(
+        "GetCountryRegionSettings",
+        {"siteUrl": site_url},
+        "TwoLetterIsoCountryCode",
+        country_code,
     )
+    if url:
+        entries = [e for e in entries if e.get("Url") == url]
+        if not entries:
+            raise ValueError(f"No {country_code} setting for {url}")
+    for entry in entries:
+        await api._make_request(
+            "RemoveCountryRegionSettings",
+            "POST",
+            {"siteUrl": site_url, "settings": _contract("CountryRegionSettings", entry)},
+        )
     return {"message": f"Country settings for {country_code} removed successfully"}
 
 
