@@ -28,7 +28,7 @@ classifiers = [
 ]
 
 dependencies = [
-    "mcp[cli]>=1.10.0,<2",
+    "mcp[cli]>=2,<3",
     "httpx>=0.28.0,<1",
     "python-dotenv>=1.0.0",
 ]

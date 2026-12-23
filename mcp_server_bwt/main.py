@@ -15,7 +15,10 @@ from typing import Annotated, Any, Dict, List, Optional
 from urllib.parse import quote
 
 import httpx
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+
+from .version import __version__
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
@@ -27,8 +30,9 @@ for _noisy_logger in ("httpx", "httpcore"):
     logging.getLogger(_noisy_logger).setLevel(logging.WARNING)
 
 # Initialize MCP server with capabilities
-mcp = FastMCP(
+mcp = MCPServer(
     name="mcp-server-bing-webmaster",
+    version=__version__,
     instructions="Direct access to Bing Webmaster Tools API with OData compatibility",
 )
 
@@ -37,8 +41,19 @@ API_BASE_URL = "https://ssl.bing.com/webmaster/api.svc/json"
 API_KEY = os.getenv("BING_WEBMASTER_API_KEY", "")
 
 
-class BingAPIError(Exception):
-    """A failed Bing API call. The message never contains the API key."""
+# .NET date serialization, e.g. "/Date(1786830532000)/" or "/Date(1786830532000-0700)/"
+DOTNET_DATE_RE = re.compile(r"/Date\((?P<millis>-?\d+)(?P<offset>[+-]\d{4})?\)/")
+# DateTime.MinValue (0001-01-01) is the API's "never" sentinel; any timestamp at or
+# below this is that sentinel, whatever timezone offset it is rendered in.
+DOTNET_MIN_VALUE_MILLIS = -62135000000000
+
+
+class BingAPIError(ToolError):
+    """A failed Bing API call. The message never contains the API key.
+
+    A ToolError, so the message reaches the client: the SDK hides the text of
+    any other exception raised by a tool.
+    """
 
 
 class BingWebmasterAPI:
@@ -101,7 +116,36 @@ class BingWebmasterAPI:
 
         # Handle OData response format
         if isinstance(data, dict) and "d" in data:
-            return data["d"]
+            data = data["d"]
+        return self._normalize_dates(data)
+
+    def _normalize_dates(self, data: Any) -> Any:
+        """Convert .NET ``/Date(...)/`` strings to ISO 8601.
+
+        The Bing API serializes timestamps as ``/Date(1786830532000)/`` or
+        ``/Date(1786830532000-0700)/``. Consumers of this server are language
+        models, which read ISO 8601 reliably and .NET epoch strings not at all.
+        ``DateTime.MinValue`` is the API's "never" sentinel and becomes ``None``
+        rather than a year-1 date that would be reported as fact.
+        """
+        if isinstance(data, dict):
+            return {k: self._normalize_dates(v) for k, v in data.items()}
+        if isinstance(data, list):
+            return [self._normalize_dates(v) for v in data]
+        if isinstance(data, str):
+            match = DOTNET_DATE_RE.fullmatch(data)
+            if match:
+                millis = int(match.group("millis"))
+                if millis <= DOTNET_MIN_VALUE_MILLIS:
+                    return None
+                offset = match.group("offset")
+                tz = timezone.utc
+                if offset:
+                    sign = 1 if offset[0] == "+" else -1
+                    tz = timezone(
+                        sign * timedelta(hours=int(offset[1:3]), minutes=int(offset[3:5]))
+                    )
+                return datetime.fromtimestamp(millis / 1000, tz).isoformat()
         return data
 
     def _redact(self, text: str) -> str:
@@ -144,7 +188,7 @@ def _enum(value: str, choices: Dict[str, int], label: str) -> int:
     for name, number in choices.items():
         if name.lower() == value.lower():
             return number
-    raise ValueError(f"{label} must be one of: {', '.join(choices)}")
+    raise ToolError(f"{label} must be one of: {', '.join(choices)}")
 
 
 def _dotnet_now() -> str:
@@ -167,7 +211,7 @@ async def _find_entries(
     entries = await api._make_request(endpoint, params=params) or []
     matches = [e for e in entries if str(e.get(field, "")).lower() == value.lower()]
     if not matches:
-        raise ValueError(f"Nothing to remove: {endpoint} has no entry matching {value}")
+        raise ToolError(f"Nothing to remove: {endpoint} has no entry matching {value}")
     return matches
 
 
@@ -887,12 +931,12 @@ async def update_crawl_settings(
 ) -> Dict[str, str]:
     """Change the site's crawl settings, keeping the ones not given."""
     if crawl_rate is not None and hourly_crawl_rates is not None:
-        raise ValueError("Give crawl_rate or hourly_crawl_rates, not both")
+        raise ToolError("Give crawl_rate or hourly_crawl_rates, not both")
     rates = [crawl_rate] * 24 if crawl_rate is not None else hourly_crawl_rates
     if rates is not None and (len(rates) != 24 or not all(1 <= r <= 10 for r in rates)):
-        raise ValueError("Crawl rates must be 24 values from 1 to 10")
+        raise ToolError("Crawl rates must be 24 values from 1 to 10")
     if rates is None and crawl_boost_enabled is None:
-        raise ValueError("Nothing to change")
+        raise ToolError("Nothing to change")
 
     current = await api._make_request("GetCrawlSettings", params={"siteUrl": site_url})
     settings = _contract("CrawlSettings", current or {})
@@ -1332,7 +1376,7 @@ async def remove_country_region_settings(
     if url:
         entries = [e for e in entries if e.get("Url") == url]
         if not entries:
-            raise ValueError(f"No {country_code} setting for {url}")
+            raise ToolError(f"No {country_code} setting for {url}")
     for entry in entries:
         await api._make_request(
             "RemoveCountryRegionSettings",
