@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-23
+
 ### Security
 - The API key is no longer written to stderr in request URLs (httpx INFO logging), and is removed from error messages
 
