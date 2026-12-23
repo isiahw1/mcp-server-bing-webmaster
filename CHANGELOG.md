@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   [2026-07-28 protocol](https://modelcontextprotocol.io/specification/2026-07-28) and keeps the
   `initialize` handshake for older clients
 - The server reports its own version to clients
+- Dates in responses are ISO 8601 instead of .NET `/Date(...)/` strings, and Bing's "never"
+  value is `null` (from #10 by @Leafgard)
 
 ## [2.0.0] - 2026-12-23
 

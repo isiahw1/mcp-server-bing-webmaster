@@ -481,6 +481,22 @@ async def test_api_key_is_not_logged_on_success(
     assert KEY not in caplog.text
 
 
+@pytest.mark.parametrize(
+    "raw, expected",
+    [
+        ("/Date(1786830532000)/", "2026-08-15T21:48:52+00:00"),
+        ("/Date(1786830532000-0700)/", "2026-08-15T14:48:52-07:00"),
+        ("/Date(-62135568000000-0800)/", None),  # DateTime.MinValue: "never"
+        ("not a date", "not a date"),
+    ],
+)
+async def test_dotnet_dates_become_iso_8601(
+    raw: str, expected: Optional[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stub(monkeypatch, lambda request: httpx.Response(200, json={"d": [{"Date": raw}]}))
+    assert await server.api._make_request("GetCrawlStats") == [{"Date": expected}]
+
+
 @pytest.mark.parametrize("mode", ["legacy", "auto"])
 async def test_both_protocol_eras(mode: str, monkeypatch: pytest.MonkeyPatch) -> None:
     stub(monkeypatch, FAILURES["status"])
